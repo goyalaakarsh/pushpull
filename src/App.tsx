@@ -37,7 +37,7 @@ export default function App() {
     account_emails: {},
     account_names: {},
     repo_accounts: {},
-    diff_wrap: false,
+    diff_wrap: true,
     last_selected_path: null,
   });
   const [globalId, setGlobalId] = useState<GlobalIdentity>({ name: "", email: "" });
@@ -643,7 +643,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100">
       <TopBar
         accounts={accounts}
         selectedAccount={selectedAccount}

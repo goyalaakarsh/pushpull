@@ -116,7 +116,7 @@ export const DiffViewer: React.FC<Props> = ({
         onScroll={(e) => {
           if (useVirtual) setScrollTop(e.currentTarget.scrollTop);
         }}
-        className="min-h-0 flex-1 overflow-auto font-mono text-[11.5px] leading-5"
+        className="min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto font-mono text-[11.5px] leading-5"
       >
         {useVirtual && startIdx > 0 && (
           <div style={{ height: startIdx * ROW_HEIGHT }} />
@@ -145,7 +145,7 @@ export const DiffViewer: React.FC<Props> = ({
           return (
             <div
               key={i}
-              className={`flex ${cls}`}
+              className={`flex min-w-0 ${cls}`}
               style={useVirtual ? { height: ROW_HEIGHT } : undefined}
             >
               <span
@@ -154,7 +154,7 @@ export const DiffViewer: React.FC<Props> = ({
                 {i + 1}
               </span>
               <span
-                className={`min-w-0 flex-1 px-3 ${
+                className={`min-w-0 flex-1 pl-3 pr-4 ${
                   wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                 }`}
               >

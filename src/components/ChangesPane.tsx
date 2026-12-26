@@ -197,8 +197,8 @@ export const ChangesPane: React.FC<Props> = ({
   return (
     <div className="flex h-full min-h-0">
       {/* LEFT COLUMN (GitHub Desktop exact ergonomics) */}
-      <div className="flex w-72 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
-        <div className="border-b border-zinc-800 p-2">
+      <div className="flex w-[286px] shrink-0 flex-col overflow-hidden border-r border-zinc-800 bg-zinc-900/40">
+        <div className="shrink-0 border-b border-zinc-800 px-3 py-2">
           <div className="relative">
             <Search
               size={12}
@@ -279,7 +279,7 @@ export const ChangesPane: React.FC<Props> = ({
         </div>
 
         {/* Pinned Commit Box */}
-        <div className="flex flex-col gap-2 border-t border-zinc-800 bg-zinc-900/80 p-2.5">
+        <div className="flex shrink-0 flex-col gap-1.5 border-t border-zinc-800 bg-zinc-900/80 px-3 py-2.5">
           <input
             value={commitSummary}
             onChange={(e) => onCommitSummaryChange(e.target.value)}
@@ -290,7 +290,7 @@ export const ChangesPane: React.FC<Props> = ({
             className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
           />
           <textarea
-            rows={3}
+            rows={2}
             value={commitDesc}
             onChange={(e) => onCommitDescChange(e.target.value)}
             placeholder="Description"
@@ -317,14 +317,14 @@ export const ChangesPane: React.FC<Props> = ({
             <button
               disabled={!commitSummary.trim()}
               onClick={() => onCommit(false)}
-              className="flex-1 truncate rounded-md bg-sky-600 px-2 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500"
+              className="flex-1 truncate rounded-md bg-sky-600 px-2 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500"
             >
               {commitTargetLabel}
             </button>
             <button
               disabled={!commitSummary.trim() || !repo.remote_url || repo.is_detached}
               onClick={() => onCommit(true)}
-              className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+              className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
               title={
                 commitAmend
                   ? "Amend & force-push with lease (will confirm)"
@@ -392,7 +392,7 @@ export const ChangesPane: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          <div className="h-full p-2.5">
+          <div className="h-full min-h-0 min-w-0 p-2">
             <DiffViewer
               diff={diff}
               wrap={wrap}

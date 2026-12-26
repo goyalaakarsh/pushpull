@@ -284,7 +284,7 @@ export const TopBar: React.FC<Props> = ({
   return (
     <header className="relative z-30 flex h-[50px] shrink-0 items-center border-b border-zinc-800 bg-zinc-900 select-none">
       {/* 1. CURRENT REPOSITORY DROPDOWN */}
-      <div className="relative h-full w-72 shrink-0 border-r border-zinc-800">
+      <div className="relative h-full w-[286px] shrink-0 border-r border-zinc-800">
         <button
           onClick={() => {
             const next = !repoDropdownOpen;
