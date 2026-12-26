@@ -116,9 +116,7 @@ export const ChangesPane: React.FC<Props> = ({
       : "Amend last commit"
     : checkedCount === 0
     ? "Select files to commit"
-    : `Commit ${checkedCount} file${checkedCount === 1 ? "" : "s"} to ${
-        repo.is_detached ? repo.branch : repo.branch
-      }`;
+    : `Commit ${checkedCount} file${checkedCount === 1 ? "" : "s"} to ${repo.branch}`;
 
   const renderFileRow = (f: StatusFile) => {
     const active = selectedFile?.path === f.path;
@@ -193,6 +191,22 @@ export const ChangesPane: React.FC<Props> = ({
             >
               {statusLabel(f)}
             </span>
+            {f.untracked && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  safeInvoke(
+                    "add_to_gitignore",
+                    { path: repo.path, pattern: f.path },
+                    `Ignored ${f.path}`
+                  );
+                }}
+                className="rounded px-1 py-0.5 text-[9px] text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-sky-300 group-hover:opacity-100"
+                title="Add to .gitignore"
+              >
+                Ignore
+              </button>
+            )}
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -403,7 +417,7 @@ export const ChangesPane: React.FC<Props> = ({
               <button
                 disabled={!canCommit || !repo.remote_url || repo.is_detached}
                 onClick={() => onCommit(true)}
-                className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                className="shrink-0 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
                 title={
                   commitAmend
                     ? "Amend & force-push with lease (will confirm)"
@@ -417,9 +431,9 @@ export const ChangesPane: React.FC<Props> = ({
         </div>
 
         {/* RIGHT MAIN CANVAS */}
-        <div className="min-w-0 flex-1 bg-zinc-950">
+        <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-zinc-950">
           {files.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center p-10">
+            <div className="flex min-h-full flex-col items-center justify-center p-6 lg:p-10">
               <div className="w-full max-w-xl">
                 <h2 className="text-3xl font-light tracking-tight text-zinc-100">
                   No local changes
@@ -522,8 +536,8 @@ const ActionCard: React.FC<{
   onClick: () => void;
 }> = ({ title, shortcut, btnLabel, onClick }) => (
   <div className="flex items-center justify-between gap-4 px-5 py-4">
-    <div>
-      <div className="text-[13px] font-medium text-zinc-100">{title}</div>
+    <div className="min-w-0 flex-1">
+      <div className="truncate text-[13px] font-medium text-zinc-100">{title}</div>
       <div className="mt-1 flex items-center gap-1 text-[11px] text-zinc-500">
         Shortcut:
         {shortcut.map((k) => (

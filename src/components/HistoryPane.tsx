@@ -44,6 +44,10 @@ export const HistoryPane: React.FC<Props> = ({
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState<DiffResult | null>(null);
   const [fullDiff, setFullDiff] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  void detailError;
+  void diffError;
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -79,13 +83,15 @@ export const HistoryPane: React.FC<Props> = ({
     })
       .then((d) => {
         if (cancelled) return;
+        setDetailError(null);
         setDetail(d);
         setSelectedFile(d.files[0]?.path ?? null);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           setDetail(null);
           setSelectedFile(null);
+          setDetailError(String(err));
         }
       });
     return () => {
@@ -107,10 +113,16 @@ export const HistoryPane: React.FC<Props> = ({
       full: fullDiff,
     })
       .then((d) => {
-        if (!cancelled) setFileDiff(d);
+        if (!cancelled) {
+          setDiffError(null);
+          setFileDiff(d);
+        }
       })
-      .catch(() => {
-        if (!cancelled) setFileDiff(null);
+      .catch((err) => {
+        if (!cancelled) {
+          setFileDiff(null);
+          setDiffError(String(err));
+        }
       });
     return () => {
       cancelled = true;

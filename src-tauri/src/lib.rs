@@ -238,11 +238,175 @@ async fn stage_files(path: String, file_paths: Vec<String>) -> Result<String, St
         if file_paths.is_empty() {
             return Ok("No files selected".into());
         }
-        let mut args: Vec<&str> = vec!["add", "--"];
-        for p in &file_paths {
-            args.push(p.as_str());
+        // Use --pathspec-from-file=- --pathspec-file-nul via stdin to avoid Windows 32KB CLI limit
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = git_ops::silent_cmd("git")
+            .current_dir(&path)
+            .args(["add", "--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            for p in &file_paths {
+                stdin.write_all(p.as_bytes()).map_err(|e| e.to_string())?;
+                stdin.write_all(&[0u8]).map_err(|e| e.to_string())?;
+            }
         }
-        git_ops::run_git_checked(&path, &args)
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(format!("Staged {} file(s)", file_paths.len()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn add_to_gitignore(path: String, pattern: String) -> Result<String, String> {
+    bg_res(move || {
+        use std::io::Write;
+        let gi_path = std::path::Path::new(&path).join(".gitignore");
+        let existing = std::fs::read_to_string(&gi_path).unwrap_or_default();
+        if existing.lines().any(|l| l.trim() == pattern.trim()) {
+            return Ok(format!("'{}' already in .gitignore", pattern));
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&gi_path)
+            .map_err(|e| e.to_string())?;
+        if !existing.is_empty() && !existing.ends_with('\n') {
+            f.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+        writeln!(f, "{}", pattern.trim()).map_err(|e| e.to_string())?;
+        Ok(format!("Added '{}' to .gitignore", pattern))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stash_save_named(path: String, message: String) -> Result<String, String> {
+    bg_res(move || {
+        let msg = message.trim().to_string();
+        if msg.is_empty() {
+            git_ops::run_git_checked(&path, &["stash", "push", "-u"])
+        } else {
+            git_ops::run_git_checked(&path, &["stash", "push", "-u", "-m", &msg])
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stash_apply_idx(path: String, index: usize) -> Result<String, String> {
+    bg_res(move || {
+        let ref_str = format!("stash@{{{}}}", index);
+        git_ops::run_git_checked(&path, &["stash", "apply", &ref_str])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stash_pop_idx(path: String, index: usize) -> Result<String, String> {
+    bg_res(move || {
+        let ref_str = format!("stash@{{{}}}", index);
+        git_ops::run_git_checked(&path, &["stash", "pop", &ref_str])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stash_drop_idx(path: String, index: usize) -> Result<String, String> {
+    bg_res(move || {
+        let ref_str = format!("stash@{{{}}}", index);
+        git_ops::run_git_checked(&path, &["stash", "drop", &ref_str])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_tags(path: String) -> Result<Vec<String>, String> {
+    bg_res(move || {
+        let out = git_ops::run_git_checked(&path, &["tag", "--sort=-creatordate"])?;
+        Ok(out
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn create_tag(path: String, name: String, message: String) -> Result<String, String> {
+    bg_res(move || {
+        let n = name.trim().to_string();
+        let m = message.trim().to_string();
+        if m.is_empty() {
+            git_ops::run_git_checked(&path, &["tag", &n])
+        } else {
+            git_ops::run_git_checked(&path, &["tag", "-a", &n, "-m", &m])
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_tag(path: String, name: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["tag", "-d", name.trim()])).await
+}
+
+#[tauri::command]
+async fn push_tag(path: String, name: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["push", "origin", name.trim()])).await
+}
+
+#[tauri::command]
+async fn create_pr(
+    path: String,
+    title: String,
+    body: String,
+    base: String,
+    draft: bool,
+) -> Result<String, String> {
+    bg_res(move || {
+        let mut args = vec!["pr", "create", "--title", &title, "--body", &body];
+        let base_t = base.trim().to_string();
+        if !base_t.is_empty() {
+            args.push("--base");
+            args.push(&base_t);
+        }
+        if draft {
+            args.push("--draft");
+        }
+        let out = git_ops::silent_cmd("gh")
+            .current_dir(&path)
+            .args(&args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_reflog(path: String) -> Result<Vec<String>, String> {
+    bg_res(move || {
+        let out = git_ops::run_git_checked(
+            &path,
+            &["reflog", "-n", "30", "--pretty=format:%h  %gd  %gs  (%cr)"],
+        )?;
+        Ok(out
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect())
     })
     .await
 }
@@ -530,6 +694,17 @@ pub fn run() {
             unstage_file,
             stage_all,
             stage_files,
+            add_to_gitignore,
+            stash_save_named,
+            stash_apply_idx,
+            stash_pop_idx,
+            stash_drop_idx,
+            list_tags,
+            create_tag,
+            delete_tag,
+            push_tag,
+            create_pr,
+            list_reflog,
             merge_branch,
             abort_merge,
             abort_rebase,

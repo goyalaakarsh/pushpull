@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ExternalLink, GitBranch, GitPullRequest } from "lucide-react";
+import { ExternalLink, GitBranch, GitPullRequest, X } from "lucide-react";
 import { DiffViewer } from "./DiffViewer";
 import type { DiffResult, LocalRepo, PullRequestItem } from "../types";
 
@@ -37,21 +37,61 @@ export const PrsPane: React.FC<Props> = ({
   onRefresh,
   notify,
 }) => {
+  const [stateFilter, setStateFilter] = useState<"ALL" | "OPEN" | "MERGED" | "CLOSED">("ALL");
+  const [search, setSearch] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
+  const [prTitle, setPrTitle] = useState("");
+  const [prBody, setPrBody] = useState("");
+  const [prBase, setPrBase] = useState("main");
+  const [prDraft, setPrDraft] = useState(false);
+  const [creating, setCreating] = useState(false);
+
+  const visiblePrs = prs.filter((pr) => {
+    if (stateFilter !== "ALL" && pr.state !== stateFilter) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      pr.title.toLowerCase().includes(q) ||
+      String(pr.number).includes(q) ||
+      pr.author.toLowerCase().includes(q) ||
+      pr.head_ref.toLowerCase().includes(q)
+    );
+  });
+
+  const handleCreatePr = async () => {
+    if (!prTitle.trim()) return;
+    setCreating(true);
+    try {
+      const url = await invoke<string>("create_pr", {
+        path: repo.path,
+        title: prTitle.trim(),
+        body: prBody,
+        base: prBase.trim(),
+        draft: prDraft,
+      });
+      notify(url ? `Created PR: ${url}` : "PR created!");
+      setShowCreate(false);
+      setPrTitle("");
+      setPrBody("");
+      setPrDraft(false);
+      await onRefresh();
+    } catch (err) {
+      notify(String(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   return (
     <div className="flex h-full gap-3">
       <div className="flex w-96 shrink-0 flex-col gap-2">
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-            <GitPullRequest size={14} className="text-sky-400" /> Pull Requests
+            <GitPullRequest size={14} className="text-sky-400" /> Pull Requests ({visiblePrs.length})
           </h3>
-          {repo.github_web_url && !repo.is_detached && (
+          {!repo.is_detached && (
             <button
-              onClick={() =>
-                invoke("open_external", {
-                  target: `${repo.github_web_url}/compare/${encodeURIComponent(repo.branch)}?expand=1`,
-                  kind: "browser",
-                })
-              }
+              onClick={() => setShowCreate(true)}
               className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
             >
               Create PR
@@ -59,17 +99,86 @@ export const PrsPane: React.FC<Props> = ({
           )}
         </div>
 
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search PRs by title, #number, author..."
+          className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11.5px] outline-none focus:border-sky-500"
+        />
+        <div className="flex gap-1">
+          {(["ALL", "OPEN", "MERGED", "CLOSED"] as const).map((st) => (
+            <button
+              key={st}
+              onClick={() => setStateFilter(st)}
+              className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                stateFilter === st
+                  ? "bg-sky-600 text-white"
+                  : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
+
+        {showCreate && (
+          <div className="flex flex-col gap-2 rounded-lg border border-sky-500/40 bg-zinc-900 p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-sky-300">New PR from {repo.branch}</span>
+              <button onClick={() => setShowCreate(false)} className="text-zinc-500 hover:text-zinc-200">
+                <X size={13} />
+              </button>
+            </div>
+            <input
+              value={prTitle}
+              onChange={(e) => setPrTitle(e.target.value)}
+              placeholder="PR title (required)"
+              className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 outline-none focus:border-sky-500"
+            />
+            <textarea
+              value={prBody}
+              onChange={(e) => setPrBody(e.target.value)}
+              placeholder="Description..."
+              rows={3}
+              className="resize-none rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 outline-none focus:border-sky-500"
+            />
+            <div className="flex items-center gap-2">
+              <input
+                value={prBase}
+                onChange={(e) => setPrBase(e.target.value)}
+                placeholder="base (main)"
+                className="w-28 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 outline-none focus:border-sky-500"
+              />
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={prDraft}
+                  onChange={(e) => setPrDraft(e.target.checked)}
+                />
+                Draft
+              </label>
+              <button
+                disabled={!prTitle.trim() || creating}
+                onClick={handleCreatePr}
+                className="ml-auto rounded bg-sky-600 px-3 py-1 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                {creating ? "Creating..." : "Submit PR"}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
           {loading ? (
             <div className="p-6 text-center text-xs text-zinc-500">Loading PRs…</div>
           ) : error ? (
             <div className="p-4 text-xs text-rose-300">{error}</div>
-          ) : prs.length === 0 ? (
+          ) : visiblePrs.length === 0 ? (
             <div className="p-6 text-center text-xs text-zinc-500">
-              No pull requests found for this repo.
+              No matching pull requests found.
             </div>
           ) : (
-            prs.map((pr) => {
+            visiblePrs.map((pr) => {
               const active = selectedPr?.number === pr.number;
               const stateCls =
                 pr.state === "OPEN"
