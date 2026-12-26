@@ -211,6 +211,56 @@ async fn stage_all(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn stage_files(path: String, file_paths: Vec<String>) -> Result<String, String> {
+    bg_res(move || {
+        // First unstage everything so ONLY the explicitly checked files get committed!
+        if git_ops::has_head_commit(&path) {
+            let _ = git_ops::run_git_checked(&path, &["reset", "HEAD"]);
+        } else {
+            let _ = git_ops::run_git_checked(&path, &["rm", "-r", "--cached", "."]);
+        }
+        if file_paths.is_empty() {
+            return Ok("No files selected".into());
+        }
+        let mut args: Vec<&str> = vec!["add", "--"];
+        for p in &file_paths {
+            args.push(p.as_str());
+        }
+        git_ops::run_git_checked(&path, &args)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn merge_branch(path: String, branch: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["merge", "--no-edit", &branch])).await
+}
+
+#[tauri::command]
+async fn abort_merge(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["merge", "--abort"])).await
+}
+
+#[tauri::command]
+async fn abort_rebase(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["rebase", "--abort"])).await
+}
+
+#[tauri::command]
+async fn continue_rebase(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["rebase", "--continue"])).await
+}
+
+#[tauri::command]
+async fn checkout_remote_branch(
+    path: String,
+    remote_branch: String,
+) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["checkout", "--track", &remote_branch]))
+        .await
+}
+
+#[tauri::command]
 async fn unstage_all(path: String) -> Result<String, String> {
     bg_res(move || {
         if git_ops::has_head_commit(&path) {
@@ -368,7 +418,18 @@ async fn git_action(
         "pull_ff" => {
             git_ops::run_git_for_account(&path, &["pull", "--ff-only"], account.as_deref())
         }
+        "pull_merge" => {
+            git_ops::run_git_for_account(&path, &["pull", "--no-rebase"], account.as_deref())
+        }
+        "pull_rebase" => {
+            git_ops::run_git_for_account(&path, &["pull", "--rebase"], account.as_deref())
+        }
         "push" => git_ops::run_git_for_account(&path, &["push"], account.as_deref()),
+        "push_force_lease" => git_ops::run_git_for_account(
+            &path,
+            &["push", "--force-with-lease"],
+            account.as_deref(),
+        ),
         "publish" => git_ops::run_git_for_account(
             &path,
             &["push", "-u", "origin", "HEAD"],
@@ -450,6 +511,12 @@ pub fn run() {
             stage_file,
             unstage_file,
             stage_all,
+            stage_files,
+            merge_branch,
+            abort_merge,
+            abort_rebase,
+            continue_rebase,
+            checkout_remote_branch,
             unstage_all,
             resolve_conflict,
             discard_file,

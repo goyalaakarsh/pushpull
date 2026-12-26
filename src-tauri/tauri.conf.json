@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Git Radar",
+  "productName": "PushPull",
   "version": "6.0.0",
   "identifier": "com.aakarsh.gitradar",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Git Radar — Multi-Account Git & GitHub Control Center",
+        "title": "PushPull — Multi-Account Git & GitHub",
         "width": 1240,
         "height": 740,
         "minWidth": 960,

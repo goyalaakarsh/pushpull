@@ -24,6 +24,8 @@ export interface LocalRepo {
   is_detached?: boolean;
   is_unborn?: boolean;
   has_upstream?: boolean;
+  is_merging?: boolean;
+  is_rebasing?: boolean;
   dirty_count: number;
   staged_count: number;
   conflict_count?: number;

@@ -77,6 +77,7 @@ export default function App() {
   const [detail, setDetail] = useState<RepoDetail | null>(null);
   const [selectedFile, setSelectedFile] = useState<StatusFile | null>(null);
   const [diffMode, setDiffMode] = useState<"staged" | "working">("working");
+  const [excludedPaths, setExcludedPaths] = useState<Set<string>>(new Set());
   const [fileDiff, setFileDiff] = useState<DiffResult | null>(null);
   const [fileDiffFull, setFileDiffFull] = useState(false);
 
@@ -392,6 +393,7 @@ export default function App() {
     setSelectedCommit(null);
     setCommitDiff(null);
     setFileDiff(null);
+    setExcludedPaths(new Set());
     setFileDiffFull(false);
     setCommitDiffFull(false);
     setPrDiffFull(false);
@@ -562,6 +564,18 @@ export default function App() {
     Boolean(selectedLocal) &&
     selectedLocal!.user_email.toLowerCase() !== expectedEmail!.toLowerCase();
 
+  // By default ALL non-conflicted changed files are CHECKED (matches GitHub Desktop's mental model!).
+  // Only files explicitly unchecked by the user are excluded from the commit.
+  const includedPaths = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of detail?.files ?? []) {
+      if (!f.conflicted && !excludedPaths.has(f.path)) {
+        s.add(f.path);
+      }
+    }
+    return s;
+  }, [detail?.files, excludedPaths]);
+
   const runAction = async (path: string, action: string) => {
     setActionBusy(true);
     try {
@@ -581,7 +595,23 @@ export default function App() {
       }
       await refreshOne(path);
     } catch (err) {
-      notify(`Error: ${String(err)}`);
+      const errStr = String(err);
+      // Graceful recovery when pull --ff-only hits diverged branches!
+      if (
+        action === "pull_ff" &&
+        (errStr.toLowerCase().includes("not possible to fast-forward") ||
+          errStr.toLowerCase().includes("diverg"))
+      ) {
+        setConfirmState({
+          title: "Branches have diverged",
+          description:
+            "Your local branch and origin both have new commits. Choose how to reconcile:\n• Pull & Merge preserves both histories\n• Pull & Rebase replays your commits on top",
+          confirmLabel: "Pull & Merge",
+          onConfirm: () => runAction(path, "pull_merge"),
+        });
+      } else {
+        notify(`Error: ${errStr}`);
+      }
     } finally {
       setActionBusy(false);
     }
@@ -590,8 +620,17 @@ export default function App() {
   const executeCommit = async (pushAfter: boolean) => {
     if (!selectedLocal || !commitSummary.trim()) return;
     try {
-      if (selectedLocal.staged_count === 0 && selectedLocal.dirty_count > 0 && !commitAmend) {
-        await invoke("stage_all", { path: selectedLocal.path });
+      const selectedFilesList = Array.from(includedPaths);
+      if (selectedFilesList.length === 0 && !commitAmend) {
+        notify("Select at least one file to commit.");
+        return;
+      }
+      // Strictly stage ONLY the checked files so unchecked files are NEVER committed!
+      if (selectedFilesList.length > 0 || !commitAmend) {
+        await invoke("stage_files", {
+          path: selectedLocal.path,
+          filePaths: selectedFilesList,
+        });
       }
       const msg = await invoke<string>("commit_changes", {
         path: selectedLocal.path,
@@ -605,6 +644,7 @@ export default function App() {
       setCommitSummary("");
       setCommitDesc("");
       setCommitAmend(false);
+      setExcludedPaths(new Set());
       await refreshOne(selectedLocal.path);
     } catch (err) {
       notify(String(err));
@@ -833,6 +873,21 @@ export default function App() {
                   setSelectedFile(f);
                   setFileDiffFull(false);
                 }}
+                includedPaths={includedPaths}
+                onToggleInclude={(p) =>
+                  setExcludedPaths((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(p)) next.delete(p);
+                    else next.add(p);
+                    return next;
+                  })
+                }
+                onIncludeAll={() => setExcludedPaths(new Set())}
+                onExcludeAll={() =>
+                  setExcludedPaths(
+                    new Set((detail?.files ?? []).map((f) => f.path))
+                  )
+                }
                 diffMode={diffMode}
                 onDiffModeChange={(m) => {
                   setDiffMode(m);

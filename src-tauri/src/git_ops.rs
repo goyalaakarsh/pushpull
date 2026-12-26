@@ -187,6 +187,10 @@ pub struct LocalRepo {
     pub is_unborn: bool,
     #[serde(default)]
     pub has_upstream: bool,
+    #[serde(default)]
+    pub is_merging: bool,
+    #[serde(default)]
+    pub is_rebasing: bool,
     pub dirty_count: usize,
     pub staged_count: usize,
     #[serde(default)]
@@ -887,6 +891,14 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         .unwrap_or_default();
 
     let stash_count = git_dir.as_ref().map(|gd| count_stashes_fast(gd)).unwrap_or(0);
+    let is_merging = git_dir
+        .as_ref()
+        .map(|gd| gd.join("MERGE_HEAD").exists())
+        .unwrap_or(false);
+    let is_rebasing = git_dir
+        .as_ref()
+        .map(|gd| gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists())
+        .unwrap_or(false);
 
     // Only 2–3 subprocesses instead of 8!
     let status_raw =
@@ -949,6 +961,8 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         is_detached: head_info.is_detached,
         is_unborn,
         has_upstream,
+        is_merging,
+        is_rebasing,
         dirty_count,
         staged_count,
         conflict_count,

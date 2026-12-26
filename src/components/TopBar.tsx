@@ -636,16 +636,46 @@ export const TopBar: React.FC<Props> = ({
                         {isCurrent ? `● ${b}` : b}
                       </span>
                       {!isCurrent && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteBranch(b);
-                          }}
-                          className="text-zinc-500 opacity-0 hover:text-rose-400 group-hover:opacity-100"
-                          title="Delete branch"
-                        >
-                          <Trash2 size={11} />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              askConfirm({
+                                title: `Merge '${b}' into '${selectedLocal.branch}'?`,
+                                description: `Runs \`git merge --no-edit ${b}\`. If conflicts happen, you can resolve them right in Changes.`,
+                                confirmLabel: "Merge",
+                                onConfirm: async () => {
+                                  setBranchDropdownOpen(false);
+                                  try {
+                                    const msg = await invoke<string>("merge_branch", {
+                                      path: selectedLocal.path,
+                                      branch: b,
+                                    });
+                                    notify(msg);
+                                  } catch (err) {
+                                    notify(`Merge needs attention: ${String(err)}`);
+                                  } finally {
+                                    await onRefreshRepo();
+                                  }
+                                },
+                              });
+                            }}
+                            className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] text-sky-300 hover:bg-zinc-700"
+                            title={`Merge ${b} into ${selectedLocal.branch}`}
+                          >
+                            Merge
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteBranch(b);
+                            }}
+                            className="text-zinc-500 hover:text-rose-400"
+                            title="Delete branch"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
@@ -657,12 +687,27 @@ export const TopBar: React.FC<Props> = ({
                       Remote ({filteredRemoteBranches.length})
                     </div>
                     {filteredRemoteBranches.map((rb) => (
-                      <div
+                      <button
                         key={rb}
-                        className="truncate rounded px-2.5 py-1 font-mono text-[11px] text-zinc-500"
+                        onClick={async () => {
+                          try {
+                            const msg = await invoke<string>("checkout_remote_branch", {
+                              path: selectedLocal.path,
+                              remoteBranch: rb,
+                            });
+                            notify(msg);
+                            setBranchDropdownOpen(false);
+                            await onRefreshRepo();
+                          } catch (err) {
+                            notify(String(err));
+                          }
+                        }}
+                        className="flex w-full items-center justify-between truncate rounded px-2.5 py-1 text-left font-mono text-[11px] text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+                        title={`Checkout and track ${rb}`}
                       >
-                        {rb}
-                      </div>
+                        <span className="truncate">{rb}</span>
+                        <span className="shrink-0 text-[9px] text-sky-400/70">track</span>
+                      </button>
                     ))}
                   </>
                 )}
