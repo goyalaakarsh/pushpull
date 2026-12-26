@@ -157,14 +157,14 @@ export const TopBar: React.FC<Props> = ({
         if (statusFilter === "behind") return r.behind > 0;
         return true;
       })
-      .filter(
-        (r) =>
-          !q ||
-          r.name.toLowerCase().includes(q) ||
-          r.branch.toLowerCase().includes(q) ||
-          r.owner.toLowerCase().includes(q) ||
-          r.path.toLowerCase().includes(q)
-      );
+      .filter((r) => {
+        if (!q) return true;
+        // Match repo name by default (like GitHub Desktop). If user types `/`, match `owner/name`.
+        if (q.includes("/")) {
+          return `${r.owner}/${r.name}`.toLowerCase().includes(q);
+        }
+        return r.name.toLowerCase().includes(q);
+      });
   }, [localRepos, selectedAccount, repoFilter, statusFilter, resolveAccount, accountRemoteSets]);
 
   const pinnedLocals = useMemo(
@@ -181,13 +181,13 @@ export const TopBar: React.FC<Props> = ({
       return [];
     }
     const q = repoFilter.trim().toLowerCase();
-    return remoteRepos.filter(
-      (r) =>
-        !q ||
-        r.name.toLowerCase().includes(q) ||
-        r.owner.toLowerCase().includes(q) ||
-        r.name_with_owner.toLowerCase().includes(q)
-    );
+    return remoteRepos.filter((r) => {
+      if (!q) return true;
+      if (q.includes("/")) {
+        return r.name_with_owner.toLowerCase().includes(q);
+      }
+      return r.name.toLowerCase().includes(q);
+    });
   }, [remoteRepos, repoFilter, statusFilter]);
 
   const filteredLocalBranches = useMemo(() => {
