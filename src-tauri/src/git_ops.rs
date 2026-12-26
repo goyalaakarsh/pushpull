@@ -111,6 +111,7 @@ pub fn discover_default_roots() -> Vec<String> {
 }
 
 /// Infer which logged-in `gh` account owns/should authenticate a given repo.
+#[allow(dead_code)]
 pub fn infer_gh_account(
     owner: &str,
     user_email: &str,
@@ -324,56 +325,65 @@ pub fn switch_gh_account(username: &str) -> Result<String, String> {
 }
 
 pub fn list_remote_repos(account: &str) -> Result<Vec<RemoteRepo>, String> {
-    // Use per-account GH_TOKEN so both personal & company repos sync IN PARALLEL!
+    // Use GitHub REST API `/user/repos?affiliation=owner,collaborator,organization_member`
+    // (same endpoint GitHub Desktop uses!) so collaborator & org repos like `aditya-shnoor/shnoor-hrm`
+    // or `RameshAnnabhimoju/tesseractApps` are NEVER missed.
     let out = silent_gh_for(Some(account))
         .args([
-            "repo",
-            "list",
-            account,
-            "--limit",
-            "100",
-            "--json",
-            "name,nameWithOwner,description,isPrivate,url,pushedAt,primaryLanguage,stargazerCount,defaultBranchRef",
+            "api",
+            "--paginate",
+            "--slurp",
+            "user/repos?affiliation=owner,collaborator,organization_member&per_page=100&sort=pushed",
         ])
         .output()
-        .map_err(|e| format!("gh repo list: {e}"))?;
+        .map_err(|e| format!("gh api user/repos: {e}"))?;
 
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
 
-    let arr: Vec<Value> = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    // `--slurp` wraps each page in an outer array: [[repo1, ...], [repo101, ...]]
+    let pages: Vec<Vec<Value>> =
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let arr: Vec<Value> = pages.into_iter().flatten().collect();
     let mut out_repos = Vec::with_capacity(arr.len());
     for v in arr {
         let name = v.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let nwo = v
-            .get("nameWithOwner")
+            .get("full_name")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let owner = nwo.split('/').next().unwrap_or(account).to_string();
+        let owner = v
+            .get("owner")
+            .and_then(|o| o.get("login"))
+            .and_then(Value::as_str)
+            .or_else(|| nwo.split('/').next())
+            .unwrap_or(account)
+            .to_string();
         let description = v
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let is_private = v.get("isPrivate").and_then(Value::as_bool).unwrap_or(false);
-        let url = v.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let is_private = v.get("private").and_then(Value::as_bool).unwrap_or(false);
+        let url = v.get("html_url").and_then(Value::as_str).unwrap_or("").to_string();
         let language = v
-            .get("primaryLanguage")
-            .and_then(|l| l.get("name"))
+            .get("language")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let stars = v.get("stargazerCount").and_then(Value::as_i64).unwrap_or(0);
+        let stars = v
+            .get("stargazers_count")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let pushed_at = v
-            .get("pushedAt")
+            .get("pushed_at")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let default_branch = v
-            .get("defaultBranchRef")
-            .and_then(|b| b.get("name"))
+            .get("default_branch")
             .and_then(Value::as_str)
             .unwrap_or("main")
             .to_string();
@@ -919,6 +929,18 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
     let github_web_url = remote_to_https(&remote_url);
     let owner = infer_owner(&remote_url).unwrap_or_else(|| "local".into());
 
+    // Respect conditional `[includeIf "gitdir:..."]` in ~/.gitconfig when local `.git/config` has no `[user]`!
+    let user_name = if cfg_basics.user_name.is_empty() {
+        git_out(path, &["config", "user.name"]).unwrap_or_default()
+    } else {
+        cfg_basics.user_name
+    };
+    let user_email = if cfg_basics.user_email.is_empty() {
+        git_out(path, &["config", "user.email"]).unwrap_or_default()
+    } else {
+        cfg_basics.user_email
+    };
+
     LocalRepo {
         name,
         path: path.to_string_lossy().into_owned(),
@@ -938,8 +960,8 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         days_since_commit,
         remote_url,
         github_web_url,
-        user_name: cfg_basics.user_name,
-        user_email: cfg_basics.user_email,
+        user_name,
+        user_email,
     }
 }
 

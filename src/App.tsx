@@ -660,6 +660,8 @@ export default function App() {
         }}
         localRepos={localRepos}
         remoteRepos={availableRemotes}
+        remoteByAccount={remoteByAccount}
+        resolveAccount={resolveAccountForRepo}
         pinnedPaths={cfg.pinned_repos}
         onTogglePin={togglePin}
         selectedLocal={selectedLocal}

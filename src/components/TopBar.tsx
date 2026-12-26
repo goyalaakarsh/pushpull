@@ -35,6 +35,8 @@ interface Props {
   onSwitchGhAccount: (username: string) => void;
   localRepos: LocalRepo[];
   remoteRepos: RemoteRepo[];
+  remoteByAccount: Record<string, RemoteRepo[]>;
+  resolveAccount: (repo: LocalRepo) => string | null;
   pinnedPaths: string[];
   onTogglePin: (path: string) => void;
   selectedLocal: LocalRepo | null;
@@ -86,6 +88,8 @@ export const TopBar: React.FC<Props> = ({
   onSwitchGhAccount,
   localRepos,
   remoteRepos,
+  remoteByAccount,
+  resolveAccount,
   pinnedPaths,
   onTogglePin,
   selectedLocal,
@@ -117,6 +121,7 @@ export const TopBar: React.FC<Props> = ({
   askConfirm,
 }) => {
   const [repoFilter, setRepoFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "dirty" | "ahead" | "behind" | "remote">("all");
   const [branchFilter, setBranchFilter] = useState("");
   const [newBranchName, setNewBranchName] = useState("");
   const repoInputRef = useRef<HTMLInputElement | null>(null);
@@ -125,18 +130,42 @@ export const TopBar: React.FC<Props> = ({
   const pinnedSet = useMemo(() => new Set(pinnedPaths.map(normalize)), [pinnedPaths]);
   const activeGhAccount = accounts.find((a) => a.active)?.username ?? "";
 
+  const accountRemoteSets = useMemo(() => {
+    const map: Record<string, Set<string>> = {};
+    for (const [acct, list] of Object.entries(remoteByAccount)) {
+      map[acct] = new Set(list.map((r) => r.name_with_owner.toLowerCase()));
+    }
+    return map;
+  }, [remoteByAccount]);
+
   const filteredLocals = useMemo(() => {
+    if (statusFilter === "remote") return [];
     const q = repoFilter.trim().toLowerCase();
     return localRepos
-      .filter((r) => selectedAccount === "all" || r.owner === selectedAccount)
+      .filter((r) => {
+        if (selectedAccount === "all") return true;
+        const resolved = resolveAccount(r);
+        if (resolved && resolved.toLowerCase() === selectedAccount.toLowerCase()) {
+          return true;
+        }
+        const key = `${r.owner}/${r.name}`.toLowerCase();
+        return Boolean(accountRemoteSets[selectedAccount]?.has(key));
+      })
+      .filter((r) => {
+        if (statusFilter === "dirty") return r.dirty_count > 0;
+        if (statusFilter === "ahead") return r.ahead > 0;
+        if (statusFilter === "behind") return r.behind > 0;
+        return true;
+      })
       .filter(
         (r) =>
           !q ||
           r.name.toLowerCase().includes(q) ||
           r.branch.toLowerCase().includes(q) ||
-          r.owner.toLowerCase().includes(q)
+          r.owner.toLowerCase().includes(q) ||
+          r.path.toLowerCase().includes(q)
       );
-  }, [localRepos, selectedAccount, repoFilter]);
+  }, [localRepos, selectedAccount, repoFilter, statusFilter, resolveAccount, accountRemoteSets]);
 
   const pinnedLocals = useMemo(
     () => filteredLocals.filter((r) => pinnedSet.has(normalize(r.path))),
@@ -148,11 +177,18 @@ export const TopBar: React.FC<Props> = ({
   );
 
   const filteredRemotes = useMemo(() => {
+    if (statusFilter === "dirty" || statusFilter === "ahead" || statusFilter === "behind") {
+      return [];
+    }
     const q = repoFilter.trim().toLowerCase();
     return remoteRepos.filter(
-      (r) => !q || r.name.toLowerCase().includes(q) || r.owner.toLowerCase().includes(q)
+      (r) =>
+        !q ||
+        r.name.toLowerCase().includes(q) ||
+        r.owner.toLowerCase().includes(q) ||
+        r.name_with_owner.toLowerCase().includes(q)
     );
-  }, [remoteRepos, repoFilter]);
+  }, [remoteRepos, repoFilter, statusFilter]);
 
   const filteredLocalBranches = useMemo(() => {
     const q = branchFilter.trim().toLowerCase();
@@ -345,6 +381,29 @@ export const TopBar: React.FC<Props> = ({
                         }`}
                       />
                       {a.username}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1 text-[10px]">
+                  {(
+                    [
+                      ["all", "All"],
+                      ["dirty", "Dirty"],
+                      ["ahead", "Ahead"],
+                      ["behind", "Behind"],
+                      ["remote", "Remote"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setStatusFilter(id)}
+                      className={`rounded px-1.5 py-0.5 ${
+                        statusFilter === id
+                          ? "bg-zinc-700 font-medium text-zinc-100"
+                          : "bg-zinc-950 text-zinc-500 hover:text-zinc-200"
+                      }`}
+                    >
+                      {label}
                     </button>
                   ))}
                 </div>
