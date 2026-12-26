@@ -2,7 +2,7 @@ use crate::git_ops::{GhAccount, LocalRepo, RemoteRepo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -16,10 +16,14 @@ pub struct AppConfig {
     pub account_emails: BTreeMap<String, String>,
     #[serde(default)]
     pub account_names: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub diff_wrap: bool,
     #[serde(default)]
     pub last_selected_path: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -47,6 +51,16 @@ fn app_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("git-radar"))
 }
 
+/// Write to a sibling temp file then atomically rename to avoid JSON corruption on crash/overlap.
+fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 impl AppConfig {
     pub fn load() -> Self {
         let Some(dir) = app_dir() else {
@@ -62,7 +76,7 @@ impl AppConfig {
         let dir = app_dir().ok_or("config dir unavailable")?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(dir.join("config.json"), json).map_err(|e| e.to_string())
+        write_atomic(&dir.join("config.json"), &json)
     }
 }
 
@@ -81,7 +95,7 @@ impl CachedSnapshot {
         if let Some(dir) = app_dir() {
             let _ = fs::create_dir_all(&dir);
             if let Ok(json) = serde_json::to_string(self) {
-                let _ = fs::write(dir.join("cache.json"), json);
+                let _ = write_atomic(&dir.join("cache.json"), &json);
             }
         }
     }

@@ -2,7 +2,10 @@ mod config;
 mod git_ops;
 
 use config::{AppConfig, CachedSnapshot};
-use git_ops::{BulkResult, GhAccount, GlobalIdentity, LocalRepo, PullRequestItem, RemoteRepo, RepoDetail};
+use git_ops::{
+    BulkResult, DiffResult, GhAccount, GlobalIdentity, LocalRepo, PullRequestItem, RemoteRepo,
+    RepoDetail,
+};
 use std::collections::BTreeMap;
 
 #[tauri::command]
@@ -65,6 +68,11 @@ fn clone_repo(name_with_owner: String, target_root: String) -> Result<String, St
 }
 
 #[tauri::command]
+fn clone_by_url(url: String, target_root: String) -> Result<String, String> {
+    git_ops::clone_by_url(&url, &target_root)
+}
+
+#[tauri::command]
 fn create_repo(
     account: String,
     name: String,
@@ -95,13 +103,29 @@ fn list_prs(path: String) -> Result<Vec<PullRequestItem>, String> {
 }
 
 #[tauri::command]
-fn file_diff(path: String, file_path: String, staged: bool, untracked: bool) -> String {
-    git_ops::get_file_diff(&path, &file_path, staged, untracked)
+fn pr_diff(path: String, number: i64, full: Option<bool>) -> Result<DiffResult, String> {
+    git_ops::get_pr_diff(&path, number, full.unwrap_or(false))
 }
 
 #[tauri::command]
-fn commit_diff(path: String, hash: String) -> String {
-    git_ops::get_commit_diff(&path, &hash)
+fn checkout_pr(path: String, number: i64) -> Result<String, String> {
+    git_ops::checkout_pr(&path, number)
+}
+
+#[tauri::command]
+fn file_diff(
+    path: String,
+    file_path: String,
+    staged: bool,
+    untracked: bool,
+    full: Option<bool>,
+) -> DiffResult {
+    git_ops::get_file_diff(&path, &file_path, staged, untracked, full.unwrap_or(false))
+}
+
+#[tauri::command]
+fn commit_diff(path: String, hash: String, full: Option<bool>) -> DiffResult {
+    git_ops::get_commit_diff(&path, &hash, full.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -111,7 +135,11 @@ fn stage_file(path: String, file_path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn unstage_file(path: String, file_path: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["reset", "HEAD", "--", &file_path])
+    if git_ops::has_head_commit(&path) {
+        git_ops::run_git_checked(&path, &["reset", "HEAD", "--", &file_path])
+    } else {
+        git_ops::run_git_checked(&path, &["rm", "--cached", "--", &file_path])
+    }
 }
 
 #[tauri::command]
@@ -121,17 +149,35 @@ fn stage_all(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn unstage_all(path: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["reset", "HEAD"])
+    if git_ops::has_head_commit(&path) {
+        git_ops::run_git_checked(&path, &["reset", "HEAD"])
+    } else {
+        git_ops::run_git_checked(&path, &["rm", "-r", "--cached", "."])
+    }
+}
+
+#[tauri::command]
+fn resolve_conflict(path: String, file_path: String, strategy: String) -> Result<String, String> {
+    match strategy.as_str() {
+        "ours" => {
+            git_ops::run_git_checked(&path, &["checkout", "--ours", "--", &file_path])?;
+            git_ops::run_git_checked(&path, &["add", "--", &file_path])
+        }
+        "theirs" => {
+            git_ops::run_git_checked(&path, &["checkout", "--theirs", "--", &file_path])?;
+            git_ops::run_git_checked(&path, &["add", "--", &file_path])
+        }
+        other => Err(format!("Unknown strategy: {other}")),
+    }
 }
 
 #[tauri::command]
 fn discard_file(path: String, file_path: String, untracked: bool) -> Result<String, String> {
     if untracked {
         let full = std::path::Path::new(&path).join(&file_path);
-        std::fs::remove_file(&full)
-            .or_else(|_| std::fs::remove_dir_all(&full))
-            .map_err(|e| e.to_string())?;
-        Ok(format!("Removed {file_path}"))
+        // Safe Recycle Bin deletion via `trash` crate (never silently nuke untracked files!)
+        trash::delete(&full).map_err(|e| format!("Recycle Bin failed: {e}"))?;
+        Ok(format!("Moved {file_path} to Recycle Bin"))
     } else {
         git_ops::run_git_checked(&path, &["checkout", "--", &file_path])
     }
@@ -139,7 +185,11 @@ fn discard_file(path: String, file_path: String, untracked: bool) -> Result<Stri
 
 #[tauri::command]
 fn discard_all(path: String) -> Result<String, String> {
-    let _ = git_ops::run_git_checked(&path, &["checkout", "--", "."])?;
+    if git_ops::has_head_commit(&path) {
+        git_ops::run_git_checked(&path, &["reset", "--hard", "HEAD"])?;
+    } else {
+        let _ = git_ops::run_git_checked(&path, &["rm", "-rf", "--cached", "."]);
+    }
     git_ops::run_git_checked(&path, &["clean", "-fd"])
 }
 
@@ -155,8 +205,9 @@ fn commit_changes(
     if sum.is_empty() {
         return Err("Commit summary is required".into());
     }
+    let is_amend = amend.unwrap_or(false);
     let mut args = vec!["commit"];
-    if amend.unwrap_or(false) {
+    if is_amend {
         args.push("--amend");
     }
     args.push("-m");
@@ -169,7 +220,7 @@ fn commit_changes(
     }
     let res = git_ops::run_git_checked(&path, &args)?;
     if push_after {
-        let push_args = if amend.unwrap_or(false) {
+        let push_args = if is_amend {
             vec!["push", "--force-with-lease"]
         } else {
             vec!["push"]
@@ -182,7 +233,16 @@ fn commit_changes(
 
 #[tauri::command]
 fn undo_last_commit(path: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["reset", "--soft", "HEAD~1"])
+    let count = git_ops::commit_count(&path);
+    if count == 0 {
+        return Err("Repository has no commits to undo".into());
+    }
+    if count == 1 {
+        git_ops::run_git_checked(&path, &["update-ref", "-d", "HEAD"])?;
+        Ok("Undid initial commit (changes kept staged)".into())
+    } else {
+        git_ops::run_git_checked(&path, &["reset", "--soft", "HEAD~1"])
+    }
 }
 
 #[tauri::command]
@@ -211,6 +271,7 @@ fn git_action(path: String, action: String) -> Result<String, String> {
         "fetch" => git_ops::run_git_checked(&path, &["fetch", "--all", "--prune"]),
         "pull_ff" => git_ops::run_git_checked(&path, &["pull", "--ff-only"]),
         "push" => git_ops::run_git_checked(&path, &["push"]),
+        "publish" => git_ops::run_git_checked(&path, &["push", "-u", "origin", "HEAD"]),
         "stash" => git_ops::run_git_checked(&path, &["stash", "push", "-u"]),
         "stash_pop" => git_ops::run_git_checked(&path, &["stash", "pop"]),
         "stash_drop" => git_ops::run_git_checked(&path, &["stash", "drop"]),
@@ -235,6 +296,11 @@ fn open_external(target: String, kind: String) -> Result<(), String> {
     git_ops::open_external(&target, &kind)
 }
 
+#[tauri::command]
+fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+    git_ops::pick_folder(&title.unwrap_or_else(|| "Select folder".into()))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -249,17 +315,21 @@ pub fn run() {
             set_global_identity,
             list_remote_repos,
             clone_repo,
+            clone_by_url,
             create_repo,
             scan_local,
             refresh_single_repo,
             repo_detail,
             list_prs,
+            pr_diff,
+            checkout_pr,
             file_diff,
             commit_diff,
             stage_file,
             unstage_file,
             stage_all,
             unstage_all,
+            resolve_conflict,
             discard_file,
             discard_all,
             commit_changes,
@@ -270,7 +340,8 @@ pub fn run() {
             git_action,
             set_identity,
             bulk_action,
-            open_external
+            open_external,
+            pick_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Git Radar");

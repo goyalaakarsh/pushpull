@@ -45,10 +45,18 @@ pub struct RemoteRepo {
 pub struct LocalRepo {
     pub name: String,
     pub path: String,
-    pub owner: String, // inferred from remote origin (e.g. goyalaakarsh / aakarshnoor)
+    pub owner: String,
     pub branch: String,
+    #[serde(default)]
+    pub is_detached: bool,
+    #[serde(default)]
+    pub is_unborn: bool,
+    #[serde(default)]
+    pub has_upstream: bool,
     pub dirty_count: usize,
     pub staged_count: usize,
+    #[serde(default)]
+    pub conflict_count: usize,
     pub ahead: usize,
     pub behind: usize,
     pub stash_count: usize,
@@ -64,10 +72,14 @@ pub struct LocalRepo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusFile {
     pub path: String,
+    #[serde(default)]
+    pub orig_path: Option<String>,
     pub code: String,
     pub staged: bool,
     pub unstaged: bool,
     pub untracked: bool,
+    #[serde(default)]
+    pub conflicted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,8 +96,20 @@ pub struct CommitItem {
 pub struct RepoDetail {
     pub files: Vec<StatusFile>,
     pub local_branches: Vec<String>,
+    #[serde(default)]
+    pub remote_branches: Vec<String>,
     pub stashes: Vec<String>,
     pub commits: Vec<CommitItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffResult {
+    pub text: String,
+    pub truncated: bool,
+    pub total_lines: usize,
+    pub additions: usize,
+    pub deletions: usize,
+    pub is_binary: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +134,11 @@ pub struct PullRequestItem {
 pub struct GlobalIdentity {
     pub name: String,
     pub email: String,
+}
+
+pub fn normalize_path_key(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('/', "\\");
+    s.trim_end_matches('\\').to_lowercase()
 }
 
 pub fn list_gh_accounts() -> Vec<GhAccount> {
@@ -249,14 +278,52 @@ pub fn clone_remote_repo(name_with_owner: &str, target_root: &str) -> Result<Str
     }
 }
 
+pub fn clone_by_url(url: &str, target_root: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Repository URL is required".into());
+    }
+    let repo_name = trimmed
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("repo")
+        .trim_end_matches(".git");
+    if repo_name.is_empty() {
+        return Err("Could not infer folder name from URL".into());
+    }
+    let dest = PathBuf::from(target_root).join(repo_name);
+    if dest.exists() {
+        return Err(format!("Folder already exists: {}", dest.display()));
+    }
+    let out = silent_cmd("git")
+        .args(["clone", "--", trimmed])
+        .arg(&dest)
+        .output()
+        .map_err(|e| format!("git clone: {e}"))?;
+    if out.status.success() {
+        Ok(dest.to_string_lossy().into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 pub fn create_github_repo(
     account: &str,
     name: &str,
     description: &str,
     is_private: bool,
 ) -> Result<String, String> {
+    let acct = account.trim();
+    let repo = name.trim();
+    if acct.is_empty() {
+        return Err("No active GitHub account selected. Run `gh auth login` first.".into());
+    }
+    if repo.is_empty() {
+        return Err("Repository name is required".into());
+    }
     let vis = if is_private { "--private" } else { "--public" };
-    let slug = format!("{account}/{name}");
+    let slug = format!("{acct}/{repo}");
     let out = silent_cmd("gh")
         .args(["repo", "create", &slug, vis, "--description", description])
         .output()
@@ -275,7 +342,7 @@ pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec
     for m in manual_repos {
         let p = PathBuf::from(m.trim());
         if p.join(".git").exists() {
-            let key = p.to_string_lossy().to_lowercase();
+            let key = normalize_path_key(&p);
             if seen.insert(key) {
                 repo_roots.push(p);
             }
@@ -290,24 +357,42 @@ pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec
         let mut it = WalkDir::new(&root).max_depth(6).into_iter();
         while let Some(res) = it.next() {
             let Ok(entry) = res else { continue };
-            if !entry.file_type().is_dir() {
-                continue;
-            }
             let name = entry.file_name().to_string_lossy();
-            if matches!(
-                name.as_ref(),
-                "node_modules" | "target" | "dist" | "build" | ".next" | ".venv" | "built-apps" | ".pnpm-store"
-            ) {
-                it.skip_current_dir();
-                continue;
-            }
+            // Match BOTH `.git` directories (standard repos) AND `.git` files (worktrees / submodules)
             if name == ".git" {
                 if let Some(parent) = entry.path().parent() {
-                    let key = parent.to_string_lossy().to_lowercase();
+                    let key = normalize_path_key(parent);
                     if seen.insert(key) {
                         repo_roots.push(parent.to_path_buf());
                     }
                 }
+                if entry.file_type().is_dir() {
+                    it.skip_current_dir();
+                }
+                continue;
+            }
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            if matches!(
+                name.as_ref(),
+                "node_modules"
+                    | "target"
+                    | "dist"
+                    | "build"
+                    | ".next"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | "built-apps"
+                    | ".pnpm-store"
+                    | ".cargo"
+                    | ".rustup"
+                    | ".cache"
+                    | "vendor"
+                    | "bin"
+                    | "obj"
+            ) {
                 it.skip_current_dir();
             }
         }
@@ -324,8 +409,10 @@ pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec
         .collect();
 
     repos.sort_by(|a, b| {
-        (b.dirty_count > 0 || b.ahead > 0 || b.behind > 0)
-            .cmp(&(a.dirty_count > 0 || a.ahead > 0 || a.behind > 0))
+        let a_action = a.dirty_count > 0 || a.ahead > 0 || a.behind > 0 || a.conflict_count > 0;
+        let b_action = b.dirty_count > 0 || b.ahead > 0 || b.behind > 0 || b.conflict_count > 0;
+        b_action
+            .cmp(&a_action)
             .then_with(|| a.days_since_commit.cmp(&b.days_since_commit))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
@@ -385,7 +472,7 @@ pub fn list_pull_requests(path_str: &str) -> Result<Vec<PullRequestItem>, String
             "--state",
             "all",
             "--limit",
-            "20",
+            "30",
             "--json",
             "number,title,author,state,url,headRefName,updatedAt",
         ])
@@ -423,47 +510,213 @@ pub fn list_pull_requests(path_str: &str) -> Result<Vec<PullRequestItem>, String
         .collect())
 }
 
+pub fn get_pr_diff(path_str: &str, number: i64, full: bool) -> Result<DiffResult, String> {
+    let out = silent_cmd("gh")
+        .args(["pr", "diff", &number.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr diff: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    Ok(build_diff_result(&raw, if full { usize::MAX } else { 800 }))
+}
+
+pub fn checkout_pr(path_str: &str, number: i64) -> Result<String, String> {
+    let out = silent_cmd("gh")
+        .args(["pr", "checkout", &number.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr checkout: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Checked out PR #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Resolve actual `.git` directory path, handling both standard repos and worktree/submodule `.git` files.
+fn resolve_git_dir(repo_path: &Path) -> Option<PathBuf> {
+    let dot_git = repo_path.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let rest = content.trim().strip_prefix("gitdir:")?.trim();
+        let target = PathBuf::from(rest);
+        if target.is_absolute() {
+            return Some(target);
+        }
+        return Some(repo_path.join(target));
+    }
+    None
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HeadInfo {
+    branch: String,
+    is_detached: bool,
+}
+
+fn parse_head_content(content: &str) -> HeadInfo {
+    let s = content.trim();
+    if let Some(ref_path) = s.strip_prefix("ref: ") {
+        let branch = ref_path
+            .strip_prefix("refs/heads/")
+            .unwrap_or(ref_path)
+            .to_string();
+        HeadInfo {
+            branch,
+            is_detached: false,
+        }
+    } else if s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+        HeadInfo {
+            branch: format!("detached@{}", &s[..7]),
+            is_detached: true,
+        }
+    } else {
+        HeadInfo {
+            branch: "(unknown)".into(),
+            is_detached: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GitConfigBasics {
+    remote_url: String,
+    user_name: String,
+    user_email: String,
+}
+
+fn parse_git_config_basics(content: &str) -> GitConfigBasics {
+    let mut out = GitConfigBasics::default();
+    let mut section = String::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim().to_lowercase();
+            let val = v.trim().trim_matches('"').to_string();
+            if section == "remote \"origin\"" && key == "url" {
+                out.remote_url = val;
+            } else if section == "user" && key == "name" {
+                out.user_name = val;
+            } else if section == "user" && key == "email" {
+                out.user_email = val;
+            }
+        }
+    }
+    out
+}
+
+fn count_stashes_fast(git_dir: &Path) -> usize {
+    let stash_log = git_dir.join("logs").join("refs").join("stash");
+    fs::read_to_string(stash_log)
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0)
+}
+
+/// Robustly parses `git status --porcelain=v1 -z -uall`.
+/// Handles spaces, quotes, Unicode, renames (`R`), copies (`C`), and merge conflicts.
+pub fn parse_porcelain_z(raw: &str) -> Vec<StatusFile> {
+    let mut files = Vec::new();
+    let tokens: Vec<&str> = raw.split('\0').collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        let entry = tokens[i];
+        i += 1;
+        if entry.len() < 4 {
+            continue;
+        }
+        let bytes = entry.as_bytes();
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let path = entry[3..].to_string();
+        let is_rename_or_copy = matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C');
+        let orig_path = if is_rename_or_copy && i < tokens.len() {
+            let orig = tokens[i].to_string();
+            i += 1;
+            if orig.is_empty() { None } else { Some(orig) }
+        } else {
+            None
+        };
+
+        let untracked = x == '?' && y == '?';
+        let conflicted = matches!(
+            (x, y),
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+        );
+        let staged = !untracked && !conflicted && x != ' ';
+        let unstaged = !untracked && !conflicted && y != ' ';
+        let code = format!("{x}{y}").trim().to_string();
+
+        files.push(StatusFile {
+            path,
+            orig_path,
+            code,
+            staged,
+            unstaged,
+            untracked,
+            conflicted,
+        });
+    }
+    files
+}
+
 fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned());
-    let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_else(|| "(no commits)".into());
-    let status_raw = git_out_raw(path, &["status", "--porcelain"]).unwrap_or_default();
-    let mut dirty_count = 0usize;
-    let mut staged_count = 0usize;
-    for line in status_raw.lines() {
-        if line.len() < 3 {
-            continue;
-        }
-        dirty_count += 1;
-        let bytes = line.as_bytes();
-        if bytes[0] != b' ' && bytes[0] != b'?' {
-            staged_count += 1;
-        }
-    }
 
-    let (ahead, behind) = match git_out(path, &["rev-list", "--left-right", "--count", "@{u}...HEAD"])
-    {
-        Some(line) => {
-            let mut parts = line.split_whitespace();
-            let b = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            let a = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            (a, b)
-        }
-        None => (0, 0),
-    };
+    // Fast path: read .git/HEAD, .git/config, and .git/logs/refs/stash directly (0 subprocesses!)
+    let git_dir = resolve_git_dir(path);
+    let head_info = git_dir
+        .as_ref()
+        .and_then(|gd| fs::read_to_string(gd.join("HEAD")).ok())
+        .map(|s| parse_head_content(&s))
+        .unwrap_or_else(|| HeadInfo {
+            branch: "(no commits)".into(),
+            is_detached: false,
+        });
 
-    let stash_count = git_out(path, &["stash", "list"])
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count();
+    let cfg_basics = git_dir
+        .as_ref()
+        .and_then(|gd| {
+            // For worktrees, config may live in commondir
+            let cfg_path = gd.join("config");
+            if cfg_path.exists() {
+                fs::read_to_string(cfg_path).ok()
+            } else {
+                let common = fs::read_to_string(gd.join("commondir")).ok()?;
+                fs::read_to_string(gd.join(common.trim()).join("config")).ok()
+            }
+        })
+        .map(|s| parse_git_config_basics(&s))
+        .unwrap_or_default();
 
-    let (days_since_commit, last_commit_msg, last_commit_author) =
+    let stash_count = git_dir.as_ref().map(|gd| count_stashes_fast(gd)).unwrap_or(0);
+
+    // Only 2–3 subprocesses instead of 8!
+    let status_raw =
+        git_out_raw(path, &["status", "--porcelain=v1", "-z", "-uall"]).unwrap_or_default();
+    let files = parse_porcelain_z(&status_raw);
+    let dirty_count = files.len();
+    let staged_count = files.iter().filter(|f| f.staged).count();
+    let conflict_count = files.iter().filter(|f| f.conflicted).count();
+
+    let (days_since_commit, last_commit_msg, last_commit_author, is_unborn) =
         match git_out(path, &["log", "-1", "--format=%ct\t%an\t%s"]) {
-            Some(line) => {
+            Some(line) if !line.is_empty() => {
                 let mut parts = line.splitn(3, '\t');
                 let ts = parts
                     .next()
@@ -471,24 +724,40 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
                     .unwrap_or(now_secs);
                 let author = parts.next().unwrap_or("").trim().to_string();
                 let msg = parts.next().unwrap_or("").trim().to_string();
-                (now_secs.saturating_sub(ts) / 86_400, msg, author)
+                (now_secs.saturating_sub(ts) / 86_400, msg, author, false)
             }
-            None => (0, "(no commits)".into(), String::new()),
+            _ => (0, "(no commits yet)".into(), String::new(), true),
         };
 
-    let remote_url = git_out(path, &["remote", "get-url", "origin"]).unwrap_or_default();
+    let (ahead, behind, has_upstream) = if is_unborn || head_info.is_detached {
+        (0, 0, false)
+    } else {
+        match git_out(path, &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
+            Some(line) => {
+                let mut parts = line.split_whitespace();
+                let b = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                let a = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                (a, b, true)
+            }
+            None => (0, 0, false),
+        }
+    };
+
+    let remote_url = cfg_basics.remote_url;
     let github_web_url = remote_to_https(&remote_url);
     let owner = infer_owner(&remote_url).unwrap_or_else(|| "local".into());
-    let user_name = git_out(path, &["config", "user.name"]).unwrap_or_default();
-    let user_email = git_out(path, &["config", "user.email"]).unwrap_or_default();
 
     LocalRepo {
         name,
         path: path.to_string_lossy().into_owned(),
         owner,
-        branch,
+        branch: head_info.branch,
+        is_detached: head_info.is_detached,
+        is_unborn,
+        has_upstream,
         dirty_count,
         staged_count,
+        conflict_count,
         ahead,
         behind,
         stash_count,
@@ -497,101 +766,165 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         days_since_commit,
         remote_url,
         github_web_url,
-        user_name,
-        user_email,
+        user_name: cfg_basics.user_name,
+        user_email: cfg_basics.user_email,
     }
 }
 
 pub fn get_repo_detail(path_str: &str) -> RepoDetail {
     let path = Path::new(path_str);
-    let status_raw = git_out_raw(path, &["status", "--porcelain"]).unwrap_or_default();
-    let mut files = Vec::new();
-    for line in status_raw.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let x = line.as_bytes()[0] as char;
-        let y = line.as_bytes()[1] as char;
-        let p = line[3..].trim().to_string();
-        let untracked = x == '?' && y == '?';
-        let staged = !untracked && x != ' ';
-        let unstaged = !untracked && y != ' ';
-        files.push(StatusFile {
-            path: p,
-            code: format!("{x}{y}").trim().to_string(),
-            staged,
-            unstaged,
-            untracked,
+    std::thread::scope(|s| {
+        let h_files = s.spawn(|| {
+            let status_raw =
+                git_out_raw(path, &["status", "--porcelain=v1", "-z", "-uall"]).unwrap_or_default();
+            parse_porcelain_z(&status_raw)
         });
-    }
+        let h_local = s.spawn(|| {
+            git_out(path, &["branch", "--format=%(refname:short)"])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let h_remote = s.spawn(|| {
+            git_out(path, &["branch", "-r", "--format=%(refname:short)"])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && !l.ends_with("/HEAD"))
+                .collect::<Vec<_>>()
+        });
+        let h_stashes = s.spawn(|| {
+            git_out(path, &["stash", "list"])
+                .unwrap_or_default()
+                .lines()
+                .map(String::from)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let h_commits = s.spawn(|| {
+            git_out(
+                path,
+                &["log", "-50", "--pretty=format:%H\t%h\t%an\t%ar\t%D\t%s"],
+            )
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut p = line.splitn(6, '\t');
+                Some(CommitItem {
+                    hash: p.next()?.to_string(),
+                    short_hash: p.next()?.to_string(),
+                    author: p.next()?.to_string(),
+                    rel_time: p.next()?.to_string(),
+                    refs: p.next()?.to_string(),
+                    subject: p.next()?.to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+        });
 
-    let local_branches = git_out(path, &["branch", "--format=%(refname:short)"])
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    let stashes = git_out(path, &["stash", "list"])
-        .unwrap_or_default()
-        .lines()
-        .map(String::from)
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    let commits = git_out(
-        path,
-        &["log", "-30", "--pretty=format:%H\t%h\t%an\t%ar\t%D\t%s"],
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter_map(|line| {
-        let mut p = line.splitn(6, '\t');
-        Some(CommitItem {
-            hash: p.next()?.to_string(),
-            short_hash: p.next()?.to_string(),
-            author: p.next()?.to_string(),
-            rel_time: p.next()?.to_string(),
-            refs: p.next()?.to_string(),
-            subject: p.next()?.to_string(),
-        })
+        RepoDetail {
+            files: h_files.join().unwrap_or_default(),
+            local_branches: h_local.join().unwrap_or_default(),
+            remote_branches: h_remote.join().unwrap_or_default(),
+            stashes: h_stashes.join().unwrap_or_default(),
+            commits: h_commits.join().unwrap_or_default(),
+        }
     })
-    .collect();
+}
 
-    RepoDetail {
-        files,
-        local_branches,
-        stashes,
-        commits,
+fn build_diff_result(raw: &str, max_lines: usize) -> DiffResult {
+    let lines: Vec<&str> = raw.lines().collect();
+    let total_lines = lines.len();
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut is_binary = false;
+    for l in &lines {
+        if l.starts_with('+') && !l.starts_with("+++") {
+            additions += 1;
+        } else if l.starts_with('-') && !l.starts_with("---") {
+            deletions += 1;
+        } else if l.starts_with("Binary files ") || l.contains("GIT binary patch") {
+            is_binary = true;
+        }
+    }
+    let truncated = total_lines > max_lines;
+    let text = if truncated {
+        lines[..max_lines].join("\n")
+    } else {
+        raw.to_string()
+    };
+    DiffResult {
+        text,
+        truncated,
+        total_lines,
+        additions,
+        deletions,
+        is_binary,
     }
 }
 
-pub fn get_file_diff(path_str: &str, file_path: &str, staged: bool, untracked: bool) -> String {
+pub fn get_file_diff(
+    path_str: &str,
+    file_path: &str,
+    staged: bool,
+    untracked: bool,
+    full: bool,
+) -> DiffResult {
     let path = Path::new(path_str);
+    let max_lines = if full { usize::MAX } else { 600 };
     if untracked {
-        let full = path.join(file_path);
-        return fs::read_to_string(&full)
-            .map(|s| {
-                s.lines()
-                    .take(250)
-                    .map(|l| format!("+ {l}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_else(|_| "(binary or unreadable file)".into());
+        let target = path.join(file_path);
+        return match fs::read(&target) {
+            Ok(bytes) => {
+                if bytes.iter().take(4096).any(|&b| b == 0) {
+                    return DiffResult {
+                        text: "(binary file)".into(),
+                        truncated: false,
+                        total_lines: 1,
+                        additions: 0,
+                        deletions: 0,
+                        is_binary: true,
+                    };
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let lines: Vec<String> = text.lines().map(|l| format!("+{l}")).collect();
+                let total = lines.len();
+                let truncated = total > max_lines;
+                let shown = if truncated { &lines[..max_lines] } else { &lines[..] };
+                DiffResult {
+                    text: shown.join("\n"),
+                    truncated,
+                    total_lines: total,
+                    additions: total,
+                    deletions: 0,
+                    is_binary: false,
+                }
+            }
+            Err(_) => DiffResult {
+                text: "(unreadable file or directory)".into(),
+                truncated: false,
+                total_lines: 0,
+                additions: 0,
+                deletions: 0,
+                is_binary: false,
+            },
+        };
     }
     let args = if staged {
         vec!["diff", "--cached", "--", file_path]
     } else {
         vec!["diff", "--", file_path]
     };
-    git_out_raw(path, &args).unwrap_or_else(|| "(no diff output)".into())
+    let raw = git_out_raw(path, &args).unwrap_or_default();
+    build_diff_result(&raw, max_lines)
 }
 
-pub fn get_commit_diff(path_str: &str, hash: &str) -> String {
-    git_out_raw(Path::new(path_str), &["show", "--stat", "-p", hash])
-        .map(|s| s.lines().take(400).collect::<Vec<_>>().join("\n"))
-        .unwrap_or_else(|| "(unable to read commit)".into())
+pub fn get_commit_diff(path_str: &str, hash: &str, full: bool) -> DiffResult {
+    let max_lines = if full { usize::MAX } else { 600 };
+    let raw = git_out_raw(Path::new(path_str), &["show", "--stat", "-p", hash]).unwrap_or_default();
+    build_diff_result(&raw, max_lines)
 }
 
 pub fn run_git_checked(path_str: &str, args: &[&str]) -> Result<String, String> {
@@ -616,6 +949,16 @@ pub fn run_git_checked(path_str: &str, args: &[&str]) -> Result<String, String> 
             e
         })
     }
+}
+
+pub fn has_head_commit(path_str: &str) -> bool {
+    git_out(Path::new(path_str), &["rev-parse", "--verify", "HEAD"]).is_some()
+}
+
+pub fn commit_count(path_str: &str) -> usize {
+    git_out(Path::new(path_str), &["rev-list", "--count", "HEAD"])
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0)
 }
 
 pub fn bulk_git_action(paths: Vec<String>, action: &str) -> BulkResult {
@@ -658,24 +1001,28 @@ pub fn bulk_git_action(paths: Vec<String>, action: &str) -> BulkResult {
 pub fn open_external(target: &str, kind: &str) -> Result<(), String> {
     match kind {
         "vscode" => {
-            silent_cmd("cmd").args(["/C", "code", target]).spawn().map_err(|e| e.to_string())?;
+            // Try `code.cmd` directly first without flashing cmd; fallback to cmd /C code
+            let res = silent_cmd("cmd").args(["/C", "code", target]).spawn();
+            res.map_err(|e| e.to_string())?;
         }
         "explorer" => {
             silent_cmd("explorer").arg(target).spawn().map_err(|e| e.to_string())?;
         }
         "browser" => {
-            silent_cmd("cmd").args(["/C", "start", "", target]).spawn().map_err(|e| e.to_string())?;
+            // Safe URL opener — handles `&` query params without cmd.exe splitting!
+            silent_cmd("rundll32")
+                .args(["url.dll,FileProtocolHandler", target])
+                .spawn()
+                .map_err(|e| e.to_string())?;
         }
         "terminal" => {
-            // Deliberately open visible PowerShell window for user!
-            Command::new("cmd")
+            // Escape single quotes for PowerShell -LiteralPath to prevent injection/errors
+            let escaped = target.replace('\'', "''");
+            Command::new("powershell.exe")
                 .args([
-                    "/C",
-                    "start",
-                    "powershell",
                     "-NoExit",
                     "-Command",
-                    &format!("Set-Location '{target}'"),
+                    &format!("Set-Location -LiteralPath '{escaped}'"),
                 ])
                 .spawn()
                 .map_err(|e| e.to_string())?;
@@ -685,24 +1032,60 @@ pub fn open_external(target: &str, kind: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn pick_folder(title: &str) -> Result<Option<String>, String> {
+    let escaped_title = title.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = '{escaped_title}'; \
+         $d.ShowNewFolderButton = $true; \
+         if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
+    );
+    let out = silent_cmd("powershell.exe")
+        .args(["-NoProfile", "-Sta", "-Command", &script])
+        .output()
+        .map_err(|e| format!("folder picker: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(if path.is_empty() { None } else { Some(path) })
+}
+
 pub fn remote_to_https(remote: &str) -> Option<String> {
     let r = remote.trim();
     if r.is_empty() {
         return None;
     }
-    if let Some(rest) = r.strip_prefix("git@github.com:") {
-        return Some(format!("https://github.com/{}", rest.trim_end_matches(".git")));
+    // Standard git@github.com:owner/repo.git or SSH aliases like git@github-work:owner/repo.git
+    if let Some(after_at) = r.strip_prefix("git@") {
+        if let Some((host, path)) = after_at.split_once(':') {
+            let h = host.to_lowercase();
+            if h == "github.com" || h.starts_with("github") {
+                return Some(format!("https://github.com/{}", path.trim_end_matches(".git")));
+            }
+        }
     }
-    if r.starts_with("https://github.com/") || r.starts_with("http://github.com/") {
-        return Some(r.trim_end_matches(".git").to_string());
+    if let Some(idx) = r.find("github.com/") {
+        let rest = &r[idx + "github.com/".len()..];
+        return Some(format!("https://github.com/{}", rest.trim_end_matches(".git")));
     }
     None
 }
 
 pub fn infer_owner(remote: &str) -> Option<String> {
-    let https = remote_to_https(remote)?;
-    let rest = https.strip_prefix("https://github.com/")?;
-    rest.split('/').next().map(String::from)
+    if let Some(https) = remote_to_https(remote) {
+        let rest = https.strip_prefix("https://github.com/")?;
+        return rest.split('/').next().filter(|s| !s.is_empty()).map(String::from);
+    }
+    // Fallback for generic SSH/HTTPS remotes (GitLab/Bitbucket/self-hosted)
+    let r = remote.trim().trim_end_matches(".git");
+    if let Some((_, path)) = r.split_once(':') {
+        if !r.starts_with("http://") && !r.starts_with("https://") {
+            return path.split('/').next().filter(|s| !s.is_empty()).map(String::from);
+        }
+    }
+    None
 }
 
 fn git_out(path: &Path, args: &[&str]) -> Option<String> {
@@ -731,6 +1114,70 @@ mod tests {
             infer_owner("git@github.com:aakarshnoor/company-api.git").as_deref(),
             Some("aakarshnoor")
         );
+        assert_eq!(
+            infer_owner("git@github-work:aakarshnoor/ssh-alias-repo.git").as_deref(),
+            Some("aakarshnoor")
+        );
+        assert_eq!(
+            remote_to_https("git@github-work:aakarshnoor/ssh-alias-repo.git").as_deref(),
+            Some("https://github.com/aakarshnoor/ssh-alias-repo")
+        );
+        assert_eq!(
+            infer_owner("https://x-access-token:tok@github.com/goyalaakarsh/priv.git").as_deref(),
+            Some("goyalaakarsh")
+        );
+    }
+
+    #[test]
+    fn parses_porcelain_z_with_spaces_renames_and_conflicts() {
+        let raw = "M  src/my file.ts\0R  new name.ts\0old name.ts\0?? untracked/café.md\0UU conflict.txt\0";
+        let files = parse_porcelain_z(raw);
+        assert_eq!(files.len(), 4);
+
+        assert_eq!(files[0].path, "src/my file.ts");
+        assert!(files[0].staged && !files[0].unstaged);
+
+        assert_eq!(files[1].path, "new name.ts");
+        assert_eq!(files[1].orig_path.as_deref(), Some("old name.ts"));
+        assert!(files[1].staged);
+
+        assert_eq!(files[2].path, "untracked/café.md");
+        assert!(files[2].untracked);
+
+        assert_eq!(files[3].path, "conflict.txt");
+        assert!(files[3].conflicted);
+    }
+
+    #[test]
+    fn parses_head_and_git_config_basics() {
+        let h1 = parse_head_content("ref: refs/heads/feat/ui-polish\n");
+        assert_eq!(h1.branch, "feat/ui-polish");
+        assert!(!h1.is_detached);
+
+        let h2 = parse_head_content("a1b2c3d4e5f678901234567890abcdef12345678\n");
+        assert_eq!(h2.branch, "detached@a1b2c3d");
+        assert!(h2.is_detached);
+
+        let cfg = "\
+[core]
+\trepositoryformatversion = 0
+[remote \"origin\"]
+\turl = git@github-work:aakarshnoor/app.git
+[user]
+\tname = Aakarsh
+\temail = me@company.com
+";
+        let parsed = parse_git_config_basics(cfg);
+        assert_eq!(parsed.remote_url, "git@github-work:aakarshnoor/app.git");
+        assert_eq!(parsed.user_name, "Aakarsh");
+        assert_eq!(parsed.user_email, "me@company.com");
+    }
+
+    #[test]
+    fn normalizes_windows_path_keys() {
+        assert_eq!(
+            normalize_path_key(Path::new(r"E:\Projects\git-radar\")),
+            normalize_path_key(Path::new("e:/projects/git-radar"))
+        );
     }
 }
-

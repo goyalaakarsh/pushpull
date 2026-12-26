@@ -21,8 +21,12 @@ export interface LocalRepo {
   path: string;
   owner: string;
   branch: string;
+  is_detached?: boolean;
+  is_unborn?: boolean;
+  has_upstream?: boolean;
   dirty_count: number;
   staged_count: number;
+  conflict_count?: number;
   ahead: number;
   behind: number;
   stash_count: number;
@@ -37,10 +41,12 @@ export interface LocalRepo {
 
 export interface StatusFile {
   path: string;
+  orig_path?: string | null;
   code: string;
   staged: boolean;
   unstaged: boolean;
   untracked: boolean;
+  conflicted?: boolean;
 }
 
 export interface CommitItem {
@@ -55,8 +61,18 @@ export interface CommitItem {
 export interface RepoDetail {
   files: StatusFile[];
   local_branches: string[];
+  remote_branches?: string[];
   stashes: string[];
   commits: CommitItem[];
+}
+
+export interface DiffResult {
+  text: string;
+  truncated: boolean;
+  total_lines: number;
+  additions: number;
+  deletions: number;
+  is_binary: boolean;
 }
 
 export interface PullRequestItem {
@@ -95,3 +111,14 @@ export interface CachedSnapshot {
   local_repos: LocalRepo[];
   remote_by_account: Record<string, RemoteRepo[]>;
 }
+
+export interface ConfirmState {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void | Promise<void>;
+}
+
+export type RepoTab = "changes" | "history" | "prs" | "branches";
+export type StatusFilter = "all" | "dirty" | "ahead" | "behind" | "remote";
