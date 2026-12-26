@@ -16,6 +16,15 @@ pub struct RepoStatus {
     pub last_commit_msg: String,
     pub days_since_commit: u64,
     pub remote_url: String,
+    pub github_web_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RepoDetails {
+    pub dirty_files: Vec<String>,
+    pub diff_stat: String,
+    pub recent_commits: Vec<String>,
+    pub stashes: Vec<String>,
 }
 
 pub struct GitScanResult {
@@ -78,21 +87,75 @@ pub fn scan_repos(root_str: &str) -> Result<GitScanResult, String> {
     })
 }
 
-pub fn fetch_repo(path: &Path) -> Result<String, String> {
+pub fn load_repo_details(path: &Path) -> RepoDetails {
+    let dirty_files = git_out(path, &["status", "--short"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(String::from)
+        .collect();
+    let diff_stat = git_out(path, &["diff", "--stat"]).unwrap_or_default();
+    let recent_commits = git_out(
+        path,
+        &["log", "-8", "--pretty=format:%h · %ar · %s"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(String::from)
+    .collect();
+    let stashes = git_out(path, &["stash", "list"])
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect();
+
+    RepoDetails {
+        dirty_files,
+        diff_stat,
+        recent_commits,
+        stashes,
+    }
+}
+
+pub fn run_git_action(path: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(path)
-        .args(["fetch", "--all", "--prune"])
+        .args(args)
         .output()
-        .map_err(|e| format!("git fetch: {e}"))?;
+        .map_err(|e| format!("git failed: {e}"))?;
     if out.status.success() {
-        Ok(format!(
-            "Fetched {}",
-            path.file_name().and_then(|s| s.to_str()).unwrap_or("repo")
-        ))
+        let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(if msg.is_empty() {
+            format!("OK: git {}", args.join(" "))
+        } else {
+            msg.lines().next().unwrap_or("OK").to_string()
+        })
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("git {} failed", args.join(" "))
+        } else {
+            err.lines().next().unwrap_or("error").to_string()
+        })
     }
+}
+
+pub fn fetch_repo(path: &Path) -> Result<String, String> {
+    run_git_action(path, &["fetch", "--all", "--prune"])
+}
+
+pub fn pull_ff_only(path: &Path) -> Result<String, String> {
+    run_git_action(path, &["pull", "--ff-only"])
+}
+
+pub fn quick_commit(path: &Path, message: &str) -> Result<String, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("Commit message cannot be empty".into());
+    }
+    run_git_action(path, &["add", "-A"])?;
+    run_git_action(path, &["commit", "-m", msg])
 }
 
 fn inspect_repo(path: &Path, now_secs: u64) -> RepoStatus {
@@ -133,8 +196,8 @@ fn inspect_repo(path: &Path, now_secs: u64) -> RepoStatus {
             None => (0, "(no commits)".into()),
         };
 
-    let remote_url =
-        git_out(path, &["remote", "get-url", "origin"]).unwrap_or_default();
+    let remote_url = git_out(path, &["remote", "get-url", "origin"]).unwrap_or_default();
+    let github_web_url = remote_to_https(&remote_url);
 
     RepoStatus {
         name,
@@ -147,7 +210,23 @@ fn inspect_repo(path: &Path, now_secs: u64) -> RepoStatus {
         last_commit_msg,
         days_since_commit,
         remote_url,
+        github_web_url,
     }
+}
+
+pub fn remote_to_https(remote: &str) -> Option<String> {
+    let r = remote.trim();
+    if r.is_empty() {
+        return None;
+    }
+    if let Some(rest) = r.strip_prefix("git@github.com:") {
+        let clean = rest.trim_end_matches(".git");
+        return Some(format!("https://github.com/{clean}"));
+    }
+    if r.starts_with("https://github.com/") || r.starts_with("http://github.com/") {
+        return Some(r.trim_end_matches(".git").to_string());
+    }
+    None
 }
 
 fn git_out(path: &Path, args: &[&str]) -> Option<String> {
@@ -156,4 +235,21 @@ fn git_out(path: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_github_remotes_cleanly() {
+        assert_eq!(
+            remote_to_https("git@github.com:goyalaakarsh/git-radar.git").as_deref(),
+            Some("https://github.com/goyalaakarsh/git-radar")
+        );
+        assert_eq!(
+            remote_to_https("https://github.com/goyalaakarsh/context-hub.git").as_deref(),
+            Some("https://github.com/goyalaakarsh/context-hub")
+        );
+    }
 }
