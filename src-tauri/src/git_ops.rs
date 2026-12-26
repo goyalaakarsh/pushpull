@@ -224,6 +224,20 @@ pub struct CommitItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitFileChange {
+    pub path: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitDetail {
+    pub body: String,
+    pub files: Vec<CommitFileChange>,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoDetail {
     pub files: Vec<StatusFile>,
     pub local_branches: Vec<String>,
@@ -1146,7 +1160,97 @@ pub fn get_file_diff(
 
 pub fn get_commit_diff(path_str: &str, hash: &str, full: bool) -> DiffResult {
     let max_lines = if full { usize::MAX } else { 600 };
-    let raw = git_out_raw(Path::new(path_str), &["show", "--stat", "-p", hash]).unwrap_or_default();
+    let raw = git_out_raw(
+        Path::new(path_str),
+        &["show", "-m", "--first-parent", "--stat", "-p", hash],
+    )
+    .unwrap_or_default();
+    build_diff_result(&raw, max_lines)
+}
+
+pub fn get_commit_detail(path_str: &str, hash: &str) -> CommitDetail {
+    let path = Path::new(path_str);
+    let body = git_out_raw(path, &["show", "-s", "--pretty=format:%b", hash])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    let name_status = git_out_raw(
+        path,
+        &["show", "-m", "--first-parent", "--pretty=format:", "--name-status", hash],
+    )
+    .unwrap_or_default();
+
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in name_status.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split('\t');
+        let Some(raw_status) = parts.next() else {
+            continue;
+        };
+        let status = raw_status.chars().next().unwrap_or('M').to_string();
+        let file_path = if matches!(status.as_str(), "R" | "C") {
+            let _old = parts.next();
+            parts.next().unwrap_or("").to_string()
+        } else {
+            parts.next().unwrap_or("").to_string()
+        };
+        if !file_path.is_empty() && seen.insert(file_path.clone()) {
+            files.push(CommitFileChange {
+                path: file_path,
+                status,
+            });
+        }
+    }
+
+    let numstat = git_out_raw(
+        path,
+        &["show", "-m", "--first-parent", "--pretty=format:", "--numstat", hash],
+    )
+    .unwrap_or_default();
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    for line in numstat.lines() {
+        let mut p = line.split('\t');
+        if let (Some(a), Some(d)) = (p.next(), p.next()) {
+            additions += a.trim().parse::<usize>().unwrap_or(0);
+            deletions += d.trim().parse::<usize>().unwrap_or(0);
+        }
+    }
+
+    CommitDetail {
+        body,
+        files,
+        additions,
+        deletions,
+    }
+}
+
+pub fn get_commit_file_diff(
+    path_str: &str,
+    hash: &str,
+    file_path: &str,
+    full: bool,
+) -> DiffResult {
+    let max_lines = if full { usize::MAX } else { 800 };
+    let raw = git_out_raw(
+        Path::new(path_str),
+        &[
+            "show",
+            "-m",
+            "--first-parent",
+            "--pretty=format:",
+            "-p",
+            hash,
+            "--",
+            file_path,
+        ],
+    )
+    .unwrap_or_default();
     build_diff_result(&raw, max_lines)
 }
 

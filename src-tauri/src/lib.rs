@@ -3,8 +3,8 @@ mod git_ops;
 
 use config::{AppConfig, CachedSnapshot};
 use git_ops::{
-    BulkResult, DiffResult, GhAccount, GlobalIdentity, LocalRepo, PullRequestItem, RemoteRepo,
-    RepoDetail,
+    BulkResult, CommitDetail, DiffResult, GhAccount, GlobalIdentity, LocalRepo, PullRequestItem,
+    RemoteRepo, RepoDetail,
 };
 use std::collections::BTreeMap;
 
@@ -186,6 +186,22 @@ async fn file_diff(
 #[tauri::command]
 async fn commit_diff(path: String, hash: String, full: Option<bool>) -> Result<DiffResult, String> {
     bg(move || git_ops::get_commit_diff(&path, &hash, full.unwrap_or(false))).await
+}
+
+#[tauri::command]
+async fn commit_detail(path: String, hash: String) -> Result<CommitDetail, String> {
+    bg(move || git_ops::get_commit_detail(&path, &hash)).await
+}
+
+#[tauri::command]
+async fn commit_file_diff(
+    path: String,
+    hash: String,
+    file_path: String,
+    full: Option<bool>,
+) -> Result<DiffResult, String> {
+    bg(move || git_ops::get_commit_file_diff(&path, &hash, &file_path, full.unwrap_or(false)))
+        .await
 }
 
 #[tauri::command]
@@ -508,6 +524,8 @@ pub fn run() {
             checkout_pr,
             file_diff,
             commit_diff,
+            commit_detail,
+            commit_file_diff,
             stage_file,
             unstage_file,
             stage_all,

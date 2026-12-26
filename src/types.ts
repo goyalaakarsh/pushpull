@@ -60,6 +60,18 @@ export interface CommitItem {
   subject: string;
 }
 
+export interface CommitFileChange {
+  path: string;
+  status: string;
+}
+
+export interface CommitDetail {
+  body: string;
+  files: CommitFileChange[];
+  additions: number;
+  deletions: number;
+}
+
 export interface RepoDetail {
   files: StatusFile[];
   local_branches: string[];
