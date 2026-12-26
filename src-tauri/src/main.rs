@@ -3,3 +3,4 @@
 fn main() {
     git_radar::run();
 }
+

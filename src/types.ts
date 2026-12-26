@@ -64,3 +64,4 @@ export interface BulkResult {
   failed: number;
   messages: string[];
 }
+
