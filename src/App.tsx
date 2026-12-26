@@ -217,14 +217,54 @@ export default function App() {
           manualRepos: activeCfg.manual_repos,
           autoDiscover: activeCfg.auto_discover_roots ?? true,
         });
+        const prevLocals = localReposRef.current;
         setLocalRepos(locals);
+
+        // Auto-heal relocated pinned repos & last_selected_path by matching owner/name or folder name!
+        const byPath = new Map(locals.map((r) => [normalizePath(r.path), r]));
+        const findRelocated = (oldPath: string): LocalRepo | undefined => {
+          const direct = byPath.get(normalizePath(oldPath));
+          if (direct) return direct;
+          const prevMeta = prevLocals.find((r) => normalizePath(r.path) === normalizePath(oldPath));
+          if (prevMeta) {
+            return locals.find(
+              (r) =>
+                r.remote_url &&
+                prevMeta.remote_url &&
+                r.remote_url.toLowerCase() === prevMeta.remote_url.toLowerCase()
+            ) ?? locals.find(
+              (r) =>
+                r.owner.toLowerCase() === prevMeta.owner.toLowerCase() &&
+                r.name.toLowerCase() === prevMeta.name.toLowerCase()
+            );
+          }
+          const leaf = oldPath.replace(/\//g, "\\").split("\\").filter(Boolean).pop()?.toLowerCase();
+          return leaf ? locals.find((r) => r.name.toLowerCase() === leaf) : undefined;
+        };
+
+        // Heal pinned_repos silently if any pinned folder moved
+        let pinsChanged = false;
+        const healedPins = activeCfg.pinned_repos.map((p) => {
+          const match = findRelocated(p);
+          if (match && normalizePath(match.path) !== normalizePath(p)) {
+            pinsChanged = true;
+            return match.path;
+          }
+          return p;
+        });
+        if (pinsChanged) {
+          persistConfig({ ...activeCfg, pinned_repos: Array.from(new Set(healedPins)) });
+        }
+
         setSelectedLocalPath((prev) => {
-          if (prev && locals.some((r) => r.path === prev)) return prev;
-          if (
-            activeCfg.last_selected_path &&
-            locals.some((r) => r.path === activeCfg.last_selected_path)
-          ) {
-            return activeCfg.last_selected_path;
+          if (prev && byPath.has(normalizePath(prev))) return prev;
+          if (prev) {
+            const moved = findRelocated(prev);
+            if (moved) return moved.path;
+          }
+          if (activeCfg.last_selected_path) {
+            const movedLast = findRelocated(activeCfg.last_selected_path);
+            if (movedLast) return movedLast.path;
           }
           return locals[0]?.path ?? null;
         });
@@ -240,7 +280,7 @@ export default function App() {
         setSyncingLocal(false);
       }
     },
-    [notify, persistCacheSnapshot]
+    [notify, persistCacheSnapshot, persistConfig]
   );
 
   // INSTANT FRAME-1 COLD BOOT: ONLY read config.json + cache.json (<5ms, ZERO subprocesses!)

@@ -84,23 +84,16 @@ pub fn discover_default_roots() -> Vec<String> {
         }
     };
 
-    // Common user-profile dev folders on C: (safe & fast — never full-scans C:\Windows)
+    // User home directory (safe & fast — skips AppData, media, dot-caches, etc.) + common C:\ dev folders
     if let Some(home) = dirs::home_dir() {
-        for rel in [
-            "Documents\\GitHub",
-            "source\\repos",
-            "Projects",
-            "Code",
-            "Work",
-            "Desktop",
-        ] {
-            push_unique(home.join(rel));
-        }
+        push_unique(home);
     }
-
-    // All non-system drives (D:\, E:\, F:\, ...)
     #[cfg(windows)]
     {
+        for c_rel in ["C:\\Code", "C:\\Projects", "C:\\Work", "C:\\dev", "C:\\src", "C:\\repos"] {
+            push_unique(PathBuf::from(c_rel));
+        }
+        // All non-system drives (D:\, E:\, F:\, ...)
         for letter in b'D'..=b'Z' {
             let drive = format!("{}:\\", letter as char);
             push_unique(PathBuf::from(drive));
@@ -512,11 +505,14 @@ pub fn scan_local_roots(
         }
     }
     if auto_discover {
+        let home_l = dirs::home_dir().map(|h| normalize_path_key(&h));
         for r in discover_default_roots() {
             let p = PathBuf::from(r);
-            let is_drive_root = p.parent().is_none();
-            if p.exists() && seen_roots.insert(normalize_path_key(&p)) {
-                scan_targets.push((p, if is_drive_root { 4 } else { 5 }));
+            let key = normalize_path_key(&p);
+            let is_home = home_l.as_deref() == Some(key.as_str());
+            if p.exists() && seen_roots.insert(key) {
+                // Depth 4 for user home (fast), depth 5 for D:\ / E:\ / dev drives (catches relocated deep repos!)
+                scan_targets.push((p, if is_home { 4 } else { 5 }));
             }
         }
     }
@@ -573,6 +569,25 @@ pub fn scan_local_roots(
                     | "perflogs"
                     | "media"
                     | "exes"
+                    | "pictures"
+                    | "videos"
+                    | "music"
+                    | "saved games"
+                    | "searches"
+                    | "links"
+                    | "favorites"
+                    | "contacts"
+                    | "3d objects"
+                    | ".gemini"
+                    | ".vscode"
+                    | ".claude"
+                    | ".codex"
+                    | ".local"
+                    | ".m2"
+                    | ".gradle"
+                    | ".nuget"
+                    | ".npm"
+                    | ".pnpm"
             ) {
                 it.skip_current_dir();
             }
