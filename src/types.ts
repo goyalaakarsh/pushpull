@@ -110,6 +110,10 @@ export interface CachedSnapshot {
   accounts: GhAccount[];
   local_repos: LocalRepo[];
   remote_by_account: Record<string, RemoteRepo[]>;
+  global_identity?: GlobalIdentity | null;
+  last_repo_path?: string | null;
+  last_repo_detail?: RepoDetail | null;
+  last_fetched_at?: Record<string, number>;
 }
 
 export interface ConfirmState {

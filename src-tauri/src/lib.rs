@@ -8,157 +8,200 @@ use git_ops::{
 };
 use std::collections::BTreeMap;
 
-#[tauri::command]
-fn load_config() -> AppConfig {
-    AppConfig::load()
+/// Helper to run blocking git/gh/fs work strictly OFF the Tauri main UI thread.
+async fn bg<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("worker error: {e}"))
+}
+
+async fn bg_res<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("worker error: {e}"))?
 }
 
 #[tauri::command]
-fn save_config(cfg: AppConfig) -> Result<(), String> {
-    cfg.save()
+async fn load_config() -> Result<AppConfig, String> {
+    bg(AppConfig::load).await
 }
 
 #[tauri::command]
-fn load_cache() -> CachedSnapshot {
-    CachedSnapshot::load()
+async fn save_config(cfg: AppConfig) -> Result<(), String> {
+    bg_res(move || cfg.save()).await
 }
 
 #[tauri::command]
-fn save_cache(
+async fn load_cache() -> Result<CachedSnapshot, String> {
+    bg(CachedSnapshot::load).await
+}
+
+#[tauri::command]
+async fn save_cache(
     accounts: Vec<GhAccount>,
     local_repos: Vec<LocalRepo>,
     remote_by_account: BTreeMap<String, Vec<RemoteRepo>>,
-) {
-    CachedSnapshot {
-        accounts,
-        local_repos,
-        remote_by_account,
-    }
-    .save();
+    global_identity: Option<GlobalIdentity>,
+    last_repo_path: Option<String>,
+    last_repo_detail: Option<RepoDetail>,
+    last_fetched_at: Option<BTreeMap<String, u64>>,
+) -> Result<(), String> {
+    bg(move || {
+        CachedSnapshot {
+            accounts,
+            local_repos,
+            remote_by_account,
+            global_identity,
+            last_repo_path,
+            last_repo_detail,
+            last_fetched_at: last_fetched_at.unwrap_or_default(),
+        }
+        .save();
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_accounts() -> Vec<GhAccount> {
-    git_ops::list_gh_accounts()
+async fn list_accounts() -> Result<Vec<GhAccount>, String> {
+    bg(git_ops::list_gh_accounts).await
 }
 
 #[tauri::command]
-fn switch_account(username: String) -> Result<String, String> {
-    git_ops::switch_gh_account(&username)
+async fn switch_account(username: String) -> Result<String, String> {
+    bg_res(move || git_ops::switch_gh_account(&username)).await
 }
 
 #[tauri::command]
-fn get_global_identity() -> GlobalIdentity {
-    git_ops::get_global_identity()
+async fn get_global_identity() -> Result<GlobalIdentity, String> {
+    bg(git_ops::get_global_identity).await
 }
 
 #[tauri::command]
-fn set_global_identity(name: String, email: String) -> Result<String, String> {
-    git_ops::set_global_identity(&name, &email)
+async fn set_global_identity(name: String, email: String) -> Result<String, String> {
+    bg_res(move || git_ops::set_global_identity(&name, &email)).await
 }
 
 #[tauri::command]
-fn list_remote_repos(account: String) -> Result<Vec<RemoteRepo>, String> {
-    git_ops::list_remote_repos(&account)
+async fn list_remote_repos(account: String) -> Result<Vec<RemoteRepo>, String> {
+    bg_res(move || git_ops::list_remote_repos(&account)).await
 }
 
 #[tauri::command]
-fn clone_repo(name_with_owner: String, target_root: String) -> Result<String, String> {
-    git_ops::clone_remote_repo(&name_with_owner, &target_root)
+async fn clone_repo(name_with_owner: String, target_root: String) -> Result<String, String> {
+    bg_res(move || git_ops::clone_remote_repo(&name_with_owner, &target_root)).await
 }
 
 #[tauri::command]
-fn clone_by_url(url: String, target_root: String) -> Result<String, String> {
-    git_ops::clone_by_url(&url, &target_root)
+async fn clone_by_url(url: String, target_root: String) -> Result<String, String> {
+    bg_res(move || git_ops::clone_by_url(&url, &target_root)).await
 }
 
 #[tauri::command]
-fn create_repo(
+async fn create_repo(
     account: String,
     name: String,
     description: String,
     is_private: bool,
 ) -> Result<String, String> {
-    git_ops::create_github_repo(&account, &name, &description, is_private)
+    bg_res(move || git_ops::create_github_repo(&account, &name, &description, is_private)).await
 }
 
 #[tauri::command]
-fn scan_local(roots: Vec<String>, manual_repos: Vec<String>) -> Result<Vec<LocalRepo>, String> {
-    git_ops::scan_local_roots(&roots, &manual_repos)
+async fn scan_local(roots: Vec<String>, manual_repos: Vec<String>) -> Result<Vec<LocalRepo>, String> {
+    bg_res(move || git_ops::scan_local_roots(&roots, &manual_repos)).await
 }
 
 #[tauri::command]
-fn refresh_single_repo(path: String) -> Result<LocalRepo, String> {
-    git_ops::refresh_one_repo(&path)
+async fn refresh_single_repo(path: String) -> Result<LocalRepo, String> {
+    bg_res(move || git_ops::refresh_one_repo(&path)).await
 }
 
 #[tauri::command]
-fn repo_detail(path: String) -> RepoDetail {
-    git_ops::get_repo_detail(&path)
+async fn repo_detail(path: String) -> Result<RepoDetail, String> {
+    bg(move || git_ops::get_repo_detail(&path)).await
 }
 
 #[tauri::command]
-fn list_prs(path: String) -> Result<Vec<PullRequestItem>, String> {
-    git_ops::list_pull_requests(&path)
+async fn list_prs(path: String) -> Result<Vec<PullRequestItem>, String> {
+    bg_res(move || git_ops::list_pull_requests(&path)).await
 }
 
 #[tauri::command]
-fn pr_diff(path: String, number: i64, full: Option<bool>) -> Result<DiffResult, String> {
-    git_ops::get_pr_diff(&path, number, full.unwrap_or(false))
+async fn pr_diff(path: String, number: i64, full: Option<bool>) -> Result<DiffResult, String> {
+    bg_res(move || git_ops::get_pr_diff(&path, number, full.unwrap_or(false))).await
 }
 
 #[tauri::command]
-fn checkout_pr(path: String, number: i64) -> Result<String, String> {
-    git_ops::checkout_pr(&path, number)
+async fn checkout_pr(path: String, number: i64) -> Result<String, String> {
+    bg_res(move || git_ops::checkout_pr(&path, number)).await
 }
 
 #[tauri::command]
-fn file_diff(
+async fn file_diff(
     path: String,
     file_path: String,
     staged: bool,
     untracked: bool,
     full: Option<bool>,
-) -> DiffResult {
-    git_ops::get_file_diff(&path, &file_path, staged, untracked, full.unwrap_or(false))
+) -> Result<DiffResult, String> {
+    bg(move || git_ops::get_file_diff(&path, &file_path, staged, untracked, full.unwrap_or(false)))
+        .await
 }
 
 #[tauri::command]
-fn commit_diff(path: String, hash: String, full: Option<bool>) -> DiffResult {
-    git_ops::get_commit_diff(&path, &hash, full.unwrap_or(false))
+async fn commit_diff(path: String, hash: String, full: Option<bool>) -> Result<DiffResult, String> {
+    bg(move || git_ops::get_commit_diff(&path, &hash, full.unwrap_or(false))).await
 }
 
 #[tauri::command]
-fn stage_file(path: String, file_path: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["add", "--", &file_path])
+async fn stage_file(path: String, file_path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["add", "--", &file_path])).await
 }
 
 #[tauri::command]
-fn unstage_file(path: String, file_path: String) -> Result<String, String> {
-    if git_ops::has_head_commit(&path) {
-        git_ops::run_git_checked(&path, &["reset", "HEAD", "--", &file_path])
-    } else {
-        git_ops::run_git_checked(&path, &["rm", "--cached", "--", &file_path])
-    }
+async fn unstage_file(path: String, file_path: String) -> Result<String, String> {
+    bg_res(move || {
+        if git_ops::has_head_commit(&path) {
+            git_ops::run_git_checked(&path, &["reset", "HEAD", "--", &file_path])
+        } else {
+            git_ops::run_git_checked(&path, &["rm", "--cached", "--", &file_path])
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn stage_all(path: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["add", "-A"])
+async fn stage_all(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["add", "-A"])).await
 }
 
 #[tauri::command]
-fn unstage_all(path: String) -> Result<String, String> {
-    if git_ops::has_head_commit(&path) {
-        git_ops::run_git_checked(&path, &["reset", "HEAD"])
-    } else {
-        git_ops::run_git_checked(&path, &["rm", "-r", "--cached", "."])
-    }
+async fn unstage_all(path: String) -> Result<String, String> {
+    bg_res(move || {
+        if git_ops::has_head_commit(&path) {
+            git_ops::run_git_checked(&path, &["reset", "HEAD"])
+        } else {
+            git_ops::run_git_checked(&path, &["rm", "-r", "--cached", "."])
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn resolve_conflict(path: String, file_path: String, strategy: String) -> Result<String, String> {
-    match strategy.as_str() {
+async fn resolve_conflict(
+    path: String,
+    file_path: String,
+    strategy: String,
+) -> Result<String, String> {
+    bg_res(move || match strategy.as_str() {
         "ours" => {
             git_ops::run_git_checked(&path, &["checkout", "--ours", "--", &file_path])?;
             git_ops::run_git_checked(&path, &["add", "--", &file_path])
@@ -168,106 +211,124 @@ fn resolve_conflict(path: String, file_path: String, strategy: String) -> Result
             git_ops::run_git_checked(&path, &["add", "--", &file_path])
         }
         other => Err(format!("Unknown strategy: {other}")),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-fn discard_file(path: String, file_path: String, untracked: bool) -> Result<String, String> {
-    if untracked {
-        let full = std::path::Path::new(&path).join(&file_path);
-        // Safe Recycle Bin deletion via `trash` crate (never silently nuke untracked files!)
-        trash::delete(&full).map_err(|e| format!("Recycle Bin failed: {e}"))?;
-        Ok(format!("Moved {file_path} to Recycle Bin"))
-    } else {
-        git_ops::run_git_checked(&path, &["checkout", "--", &file_path])
-    }
+async fn discard_file(path: String, file_path: String, untracked: bool) -> Result<String, String> {
+    bg_res(move || {
+        if untracked {
+            let full = std::path::Path::new(&path).join(&file_path);
+            trash::delete(&full).map_err(|e| format!("Recycle Bin failed: {e}"))?;
+            Ok(format!("Moved {file_path} to Recycle Bin"))
+        } else {
+            git_ops::run_git_checked(&path, &["checkout", "--", &file_path])
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn discard_all(path: String) -> Result<String, String> {
-    if git_ops::has_head_commit(&path) {
-        git_ops::run_git_checked(&path, &["reset", "--hard", "HEAD"])?;
-    } else {
-        let _ = git_ops::run_git_checked(&path, &["rm", "-rf", "--cached", "."]);
-    }
-    git_ops::run_git_checked(&path, &["clean", "-fd"])
+async fn discard_all(path: String) -> Result<String, String> {
+    bg_res(move || {
+        if git_ops::has_head_commit(&path) {
+            git_ops::run_git_checked(&path, &["reset", "--hard", "HEAD"])?;
+        } else {
+            let _ = git_ops::run_git_checked(&path, &["rm", "-rf", "--cached", "."]);
+        }
+        git_ops::run_git_checked(&path, &["clean", "-fd"])
+    })
+    .await
 }
 
 #[tauri::command]
-fn commit_changes(
+async fn commit_changes(
     path: String,
     summary: String,
     description: Option<String>,
     amend: Option<bool>,
     push_after: bool,
 ) -> Result<String, String> {
-    let sum = summary.trim();
-    if sum.is_empty() {
-        return Err("Commit summary is required".into());
-    }
-    let is_amend = amend.unwrap_or(false);
-    let mut args = vec!["commit"];
-    if is_amend {
-        args.push("--amend");
-    }
-    args.push("-m");
-    args.push(sum);
-    let desc_owned = description.unwrap_or_default();
-    let desc = desc_owned.trim();
-    if !desc.is_empty() {
+    bg_res(move || {
+        let sum = summary.trim();
+        if sum.is_empty() {
+            return Err("Commit summary is required".into());
+        }
+        let is_amend = amend.unwrap_or(false);
+        let mut args = vec!["commit"];
+        if is_amend {
+            args.push("--amend");
+        }
         args.push("-m");
-        args.push(desc);
-    }
-    let res = git_ops::run_git_checked(&path, &args)?;
-    if push_after {
-        let push_args = if is_amend {
-            vec!["push", "--force-with-lease"]
+        args.push(sum);
+        let desc_owned = description.unwrap_or_default();
+        let desc = desc_owned.trim();
+        if !desc.is_empty() {
+            args.push("-m");
+            args.push(desc);
+        }
+        let res = git_ops::run_git_checked(&path, &args)?;
+        if push_after {
+            let push_args = if is_amend {
+                vec!["push", "--force-with-lease"]
+            } else {
+                vec!["push"]
+            };
+            let push_res = git_ops::run_git_checked(&path, &push_args)?;
+            return Ok(format!("{res} · {push_res}"));
+        }
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn undo_last_commit(path: String) -> Result<String, String> {
+    bg_res(move || {
+        let count = git_ops::commit_count(&path);
+        if count == 0 {
+            return Err("Repository has no commits to undo".into());
+        }
+        if count == 1 {
+            git_ops::run_git_checked(&path, &["update-ref", "-d", "HEAD"])?;
+            Ok("Undid initial commit (changes kept staged)".into())
         } else {
-            vec!["push"]
-        };
-        let push_res = git_ops::run_git_checked(&path, &push_args)?;
-        return Ok(format!("{res} · {push_res}"));
-    }
-    Ok(res)
+            git_ops::run_git_checked(&path, &["reset", "--soft", "HEAD~1"])
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn undo_last_commit(path: String) -> Result<String, String> {
-    let count = git_ops::commit_count(&path);
-    if count == 0 {
-        return Err("Repository has no commits to undo".into());
-    }
-    if count == 1 {
-        git_ops::run_git_checked(&path, &["update-ref", "-d", "HEAD"])?;
-        Ok("Undid initial commit (changes kept staged)".into())
-    } else {
-        git_ops::run_git_checked(&path, &["reset", "--soft", "HEAD~1"])
-    }
+async fn revert_commit(path: String, hash: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["revert", "--no-edit", &hash])).await
 }
 
 #[tauri::command]
-fn revert_commit(path: String, hash: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["revert", "--no-edit", &hash])
+async fn checkout_branch(path: String, branch: String, create_new: bool) -> Result<String, String> {
+    bg_res(move || {
+        if create_new {
+            git_ops::run_git_checked(&path, &["checkout", "-b", &branch])
+        } else {
+            git_ops::run_git_checked(&path, &["checkout", &branch])
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn checkout_branch(path: String, branch: String, create_new: bool) -> Result<String, String> {
-    if create_new {
-        git_ops::run_git_checked(&path, &["checkout", "-b", &branch])
-    } else {
-        git_ops::run_git_checked(&path, &["checkout", &branch])
-    }
+async fn delete_branch(path: String, branch: String, force: bool) -> Result<String, String> {
+    bg_res(move || {
+        let flag = if force { "-D" } else { "-d" };
+        git_ops::run_git_checked(&path, &["branch", flag, &branch])
+    })
+    .await
 }
 
 #[tauri::command]
-fn delete_branch(path: String, branch: String, force: bool) -> Result<String, String> {
-    let flag = if force { "-D" } else { "-d" };
-    git_ops::run_git_checked(&path, &["branch", flag, &branch])
-}
-
-#[tauri::command]
-fn git_action(path: String, action: String) -> Result<String, String> {
-    match action.as_str() {
+async fn git_action(path: String, action: String) -> Result<String, String> {
+    bg_res(move || match action.as_str() {
         "fetch" => git_ops::run_git_checked(&path, &["fetch", "--all", "--prune"]),
         "pull_ff" => git_ops::run_git_checked(&path, &["pull", "--ff-only"]),
         "push" => git_ops::run_git_checked(&path, &["push"]),
@@ -276,29 +337,33 @@ fn git_action(path: String, action: String) -> Result<String, String> {
         "stash_pop" => git_ops::run_git_checked(&path, &["stash", "pop"]),
         "stash_drop" => git_ops::run_git_checked(&path, &["stash", "drop"]),
         other => Err(format!("Unknown action: {other}")),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_identity(path: String, name: String, email: String) -> Result<String, String> {
-    git_ops::run_git_checked(&path, &["config", "user.name", &name])?;
-    git_ops::run_git_checked(&path, &["config", "user.email", &email])?;
-    Ok(format!("Set repo identity to {name} <{email}>"))
+async fn set_identity(path: String, name: String, email: String) -> Result<String, String> {
+    bg_res(move || {
+        git_ops::run_git_checked(&path, &["config", "user.name", &name])?;
+        git_ops::run_git_checked(&path, &["config", "user.email", &email])?;
+        Ok(format!("Set repo identity to {name} <{email}>"))
+    })
+    .await
 }
 
 #[tauri::command]
-fn bulk_action(paths: Vec<String>, action: String) -> BulkResult {
-    git_ops::bulk_git_action(paths, &action)
+async fn bulk_action(paths: Vec<String>, action: String) -> Result<BulkResult, String> {
+    bg(move || git_ops::bulk_git_action(paths, &action)).await
 }
 
 #[tauri::command]
-fn open_external(target: String, kind: String) -> Result<(), String> {
-    git_ops::open_external(&target, &kind)
+async fn open_external(target: String, kind: String) -> Result<(), String> {
+    bg_res(move || git_ops::open_external(&target, &kind)).await
 }
 
 #[tauri::command]
-fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
-    git_ops::pick_folder(&title.unwrap_or_else(|| "Select folder".into()))
+async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+    bg_res(move || git_ops::pick_folder(&title.unwrap_or_else(|| "Select folder".into()))).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

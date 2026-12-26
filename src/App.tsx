@@ -1,25 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  Download,
-  ExternalLink,
-  GitBranch,
-  Layers,
-  RefreshCw,
-  Settings,
-  UserCheck,
-  X,
-} from "lucide-react";
-import { BranchesPane } from "./components/BranchesPane";
+import { Download, ExternalLink, X } from "lucide-react";
 import { BulkModal } from "./components/BulkModal";
 import { ChangesPane } from "./components/ChangesPane";
-import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { HistoryPane } from "./components/HistoryPane";
 import { PrsPane } from "./components/PrsPane";
-import { RepoHeader } from "./components/RepoHeader";
 import { SettingsModal } from "./components/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
 import type {
   AppConfig,
   CachedSnapshot,
@@ -32,10 +20,10 @@ import type {
   PullRequestItem,
   RemoteRepo,
   RepoDetail,
-  RepoTab,
   StatusFile,
-  StatusFilter,
 } from "./types";
+
+type ActiveView = "changes" | "history" | "prs";
 
 const normalizePath = (p: string) =>
   p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
@@ -47,7 +35,7 @@ export default function App() {
     pinned_repos: [],
     account_emails: {},
     account_names: {},
-    diff_wrap: true,
+    diff_wrap: false,
     last_selected_path: null,
   });
   const [globalId, setGlobalId] = useState<GlobalIdentity>({ name: "", email: "" });
@@ -55,20 +43,21 @@ export default function App() {
   const [selectedAccount, setSelectedAccount] = useState<string>("all");
   const [localRepos, setLocalRepos] = useState<LocalRepo[]>([]);
   const [remoteByAccount, setRemoteByAccount] = useState<Record<string, RemoteRepo[]>>({});
+  const [lastFetchedMap, setLastFetchedMap] = useState<Record<string, number>>({});
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [syncingLocal, setSyncingLocal] = useState(false);
   const [syncingRemote, setSyncingRemote] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
-  // Sidebar & selection
-  const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  // Selection & dropdowns
   const [selectedLocalPath, setSelectedLocalPath] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<RemoteRepo | null>(null);
+  const [repoDropdownOpen, setRepoDropdownOpen] = useState(false);
+  const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
+
+  // Refs for race-condition-free async callbacks
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedLocalPath;
-
-  // In-memory per-repo detail cache for instant 0ms switching
   const detailCacheRef = useRef<Map<string, RepoDetail>>(new Map());
   const localReposRef = useRef<LocalRepo[]>([]);
   localReposRef.current = localRepos;
@@ -76,9 +65,13 @@ export default function App() {
   remoteRef.current = remoteByAccount;
   const accountsRef = useRef<GhAccount[]>([]);
   accountsRef.current = accounts;
+  const globalIdRef = useRef<GlobalIdentity>({ name: "", email: "" });
+  globalIdRef.current = globalId;
+  const lastFetchedRef = useRef<Record<string, number>>({});
+  lastFetchedRef.current = lastFetchedMap;
 
-  // Repo workspace
-  const [repoTab, setRepoTab] = useState<RepoTab>("changes");
+  // Workspace view state
+  const [view, setView] = useState<ActiveView>("changes");
   const [detail, setDetail] = useState<RepoDetail | null>(null);
   const [selectedFile, setSelectedFile] = useState<StatusFile | null>(null);
   const [diffMode, setDiffMode] = useState<"staged" | "working">("working");
@@ -110,9 +103,6 @@ export default function App() {
   const [newRepoName, setNewRepoName] = useState("");
   const [newRepoDesc, setNewRepoDesc] = useState("");
   const [newRepoPrivate, setNewRepoPrivate] = useState(true);
-  const [showPalette, setShowPalette] = useState(false);
-  const [paletteQuery, setPaletteQuery] = useState("");
-  const paletteInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -123,7 +113,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   }, []);
 
-  // Debounced config persistence (prevents disk write on every keystroke)
+  // Debounced config persistence
   const saveTimerRef = useRef<number | null>(null);
   const persistConfig = useCallback((next: AppConfig) => {
     setCfg(next);
@@ -132,6 +122,29 @@ export default function App() {
       invoke("save_config", { cfg: next }).catch(() => {});
     }, 250);
   }, []);
+
+  const persistCacheSnapshot = useCallback(
+    (
+      accts = accountsRef.current,
+      locals = localReposRef.current,
+      remotes = remoteRef.current,
+      gid = globalIdRef.current,
+      repoPath = selectedPathRef.current,
+      fetched = lastFetchedRef.current
+    ) => {
+      const repoDetail = repoPath ? detailCacheRef.current.get(repoPath) ?? null : null;
+      invoke("save_cache", {
+        accounts: accts,
+        localRepos: locals,
+        remoteByAccount: remotes,
+        globalIdentity: gid.email || gid.name ? gid : null,
+        lastRepoPath: repoPath,
+        lastRepoDetail: repoDetail,
+        lastFetchedAt: fetched,
+      }).catch(() => {});
+    },
+    []
+  );
 
   const syncRemoteRepos = useCallback(
     async (acctList: GhAccount[], locals: LocalRepo[]) => {
@@ -149,7 +162,6 @@ export default function App() {
             });
             anySucceeded = true;
           } catch (err) {
-            // Preserve previously cached repos for this account instead of wiping them!
             anyError = `${a.username}: ${String(err)}`;
           }
         })
@@ -159,14 +171,10 @@ export default function App() {
       setRemoteError(anyError);
       setSyncingRemote(false);
       if (anySucceeded) {
-        invoke("save_cache", {
-          accounts: acctList,
-          localRepos: locals,
-          remoteByAccount: nextMap,
-        }).catch(() => {});
+        persistCacheSnapshot(acctList, locals, nextMap);
       }
     },
-    []
+    [persistCacheSnapshot]
   );
 
   const syncLocalOnly = useCallback(
@@ -189,12 +197,8 @@ export default function App() {
           return locals[0]?.path ?? null;
         });
         const accts = currentAccts ?? accountsRef.current;
-        if (accts.length > 0 && Object.keys(remoteRef.current).length > 0) {
-          invoke("save_cache", {
-            accounts: accts,
-            localRepos: locals,
-            remoteByAccount: remoteRef.current,
-          }).catch(() => {});
+        if (accts.length > 0) {
+          persistCacheSnapshot(accts, locals, remoteRef.current);
         }
         return locals;
       } catch (err) {
@@ -204,21 +208,32 @@ export default function App() {
         setSyncingLocal(false);
       }
     },
-    [notify]
+    [notify, persistCacheSnapshot]
   );
 
-  // Instant cold boot: hydrate cache first, then refresh silently in background
+  // INSTANT FRAME-1 COLD BOOT: ONLY read config.json + cache.json (<5ms, ZERO subprocesses!)
   useEffect(() => {
+    let cancelled = false;
+    let bgTimer: number | null = null;
+
     (async () => {
       try {
-        const [loadedCfg, cached, gid] = await Promise.all([
+        const [loadedCfg, cached] = await Promise.all([
           invoke<AppConfig>("load_config"),
           invoke<CachedSnapshot>("load_cache"),
-          invoke<GlobalIdentity>("get_global_identity"),
         ]);
+        if (cancelled) return;
+
         setCfg(loadedCfg);
-        setGlobalId(gid);
+        if (cached.global_identity) setGlobalId(cached.global_identity);
         if (cached.accounts.length > 0) setAccounts(cached.accounts);
+        if (cached.last_fetched_at) setLastFetchedMap(cached.last_fetched_at);
+        if (Object.keys(cached.remote_by_account).length > 0) {
+          setRemoteByAccount(cached.remote_by_account);
+        }
+        if (cached.last_repo_path && cached.last_repo_detail) {
+          detailCacheRef.current.set(cached.last_repo_path, cached.last_repo_detail);
+        }
         if (cached.local_repos.length > 0) {
           setLocalRepos(cached.local_repos);
           const initSel =
@@ -227,31 +242,77 @@ export default function App() {
               ? loadedCfg.last_selected_path
               : cached.local_repos[0].path;
           setSelectedLocalPath(initSel);
-        }
-        if (Object.keys(cached.remote_by_account).length > 0) {
-          setRemoteByAccount(cached.remote_by_account);
+          const initDetail = detailCacheRef.current.get(initSel);
+          if (initDetail) {
+            setDetail(initDetail);
+            setSelectedFile(initDetail.files[0] ?? null);
+          }
         }
 
-        const freshAccts = await invoke<GhAccount[]>("list_accounts");
-        setAccounts(freshAccts);
-        const freshLocals = await syncLocalOnly(loadedCfg, freshAccts);
-        syncRemoteRepos(freshAccts, freshLocals);
+        // Defer ALL subprocess work off the initial paint path so window opens butter-smooth!
+        bgTimer = window.setTimeout(async () => {
+          if (cancelled) return;
+          invoke<GlobalIdentity>("get_global_identity")
+            .then((gid) => {
+              if (!cancelled) setGlobalId(gid);
+            })
+            .catch(() => {});
+
+          try {
+            const freshAccts = await invoke<GhAccount[]>("list_accounts");
+            if (cancelled) return;
+            setAccounts(freshAccts);
+            const freshLocals = await syncLocalOnly(loadedCfg, freshAccts);
+            if (!cancelled) syncRemoteRepos(freshAccts, freshLocals);
+          } catch {
+            if (!cancelled) syncLocalOnly(loadedCfg);
+          }
+        }, 180);
       } catch (err) {
         notify(`Startup error: ${String(err)}`);
       }
     })();
+
+    return () => {
+      cancelled = true;
+      if (bgTimer) window.clearTimeout(bgTimer);
+    };
   }, [syncLocalOnly, syncRemoteRepos, notify]);
 
-  // Global keyboard shortcuts
+  const selectedLocal = useMemo(
+    () => localRepos.find((r) => r.path === selectedLocalPath) ?? null,
+    [localRepos, selectedLocalPath]
+  );
+
+  // Global GitHub Desktop keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (k === "k" || k === "p")) {
         e.preventDefault();
-        setShowPalette((p) => !p);
-        setPaletteQuery("");
-        setTimeout(() => paletteInputRef.current?.focus(), 20);
+        setBranchDropdownOpen(false);
+        setRepoDropdownOpen((p) => !p);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === "b") {
+        e.preventDefault();
+        setRepoDropdownOpen(false);
+        setBranchDropdownOpen((p) => !p);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && selectedLocal) {
+        if (k === "a") {
+          e.preventDefault();
+          invoke("open_external", { target: selectedLocal.path, kind: "vscode" });
+        } else if (k === "f") {
+          e.preventDefault();
+          invoke("open_external", { target: selectedLocal.path, kind: "explorer" });
+        } else if (k === "t") {
+          e.preventDefault();
+          invoke("open_external", { target: selectedLocal.path, kind: "terminal" });
+        } else if (k === "g" && selectedLocal.github_web_url) {
+          e.preventDefault();
+          invoke("open_external", { target: selectedLocal.github_web_url, kind: "browser" });
+        }
       } else if (e.key === "Escape") {
-        setShowPalette(false);
+        setRepoDropdownOpen(false);
+        setBranchDropdownOpen(false);
         setShowSettings(false);
         setShowCreateModal(false);
         setShowBulk(false);
@@ -262,37 +323,36 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cfg, accounts, syncLocalOnly]);
-
-  const selectedLocal = useMemo(
-    () => localRepos.find((r) => r.path === selectedLocalPath) ?? null,
-    [localRepos, selectedLocalPath]
-  );
+  }, [cfg, accounts, selectedLocal, syncLocalOnly]);
 
   // Race-condition-safe single-repo refresh
-  const refreshOne = useCallback(async (path: string) => {
-    try {
-      const [updated, d] = await Promise.all([
-        invoke<LocalRepo>("refresh_single_repo", { path }),
-        invoke<RepoDetail>("repo_detail", { path }),
-      ]);
-      detailCacheRef.current.set(path, d);
-      setLocalRepos((prev) => prev.map((r) => (r.path === path ? updated : r)));
-      if (selectedPathRef.current === path) {
-        setDetail(d);
-        setSelectedFile((prev) => {
-          if (prev && d.files.some((f) => f.path === prev.path)) {
-            return d.files.find((f) => f.path === prev.path) ?? null;
-          }
-          return d.files[0] ?? null;
-        });
+  const refreshOne = useCallback(
+    async (path: string) => {
+      try {
+        const [updated, d] = await Promise.all([
+          invoke<LocalRepo>("refresh_single_repo", { path }),
+          invoke<RepoDetail>("repo_detail", { path }),
+        ]);
+        detailCacheRef.current.set(path, d);
+        setLocalRepos((prev) => prev.map((r) => (r.path === path ? updated : r)));
+        if (selectedPathRef.current === path) {
+          setDetail(d);
+          setSelectedFile((prev) => {
+            if (prev && d.files.some((f) => f.path === prev.path)) {
+              return d.files.find((f) => f.path === prev.path) ?? null;
+            }
+            return d.files[0] ?? null;
+          });
+          persistCacheSnapshot();
+        }
+      } catch {
+        /* ignore transient refresh failure */
       }
-    } catch {
-      /* ignore transient refresh failure */
-    }
-  }, []);
+    },
+    [persistCacheSnapshot]
+  );
 
-  // Load repo detail when switching repos (instant cache hit + background refresh, cancellation guard)
+  // Instant cache-hit repo switching + background refresh
   useEffect(() => {
     setPrs([]);
     setPrError(null);
@@ -314,7 +374,9 @@ export default function App() {
     const cached = detailCacheRef.current.get(selectedLocalPath);
     if (cached) {
       setDetail(cached);
-      setSelectedFile(cached.files[0] ?? null);
+      const first = cached.files[0] ?? null;
+      setSelectedFile(first);
+      if (first) setDiffMode(first.staged && !first.unstaged ? "staged" : "working");
     }
 
     let cancelled = false;
@@ -323,11 +385,14 @@ export default function App() {
         if (cancelled) return;
         detailCacheRef.current.set(selectedLocalPath, d);
         setDetail(d);
-        const first = d.files[0] ?? null;
-        setSelectedFile(first);
-        if (first) {
-          setDiffMode(first.staged && !first.unstaged ? "staged" : "working");
-        }
+        setSelectedFile((prev) => {
+          if (prev && d.files.some((f) => f.path === prev.path)) {
+            return d.files.find((f) => f.path === prev.path) ?? null;
+          }
+          const first = d.files[0] ?? null;
+          if (first) setDiffMode(first.staged && !first.unstaged ? "staged" : "working");
+          return first;
+        });
       })
       .catch(() => {
         if (!cancelled && !cached) setDetail(null);
@@ -338,11 +403,9 @@ export default function App() {
     };
   }, [selectedLocalPath]);
 
-  // Load PRs with cancellation guard
+  // Load PRs
   useEffect(() => {
-    if (repoTab !== "prs" || !selectedLocalPath || !selectedLocal?.remote_url) {
-      return;
-    }
+    if (view !== "prs" || !selectedLocalPath || !selectedLocal?.remote_url) return;
     let cancelled = false;
     setLoadingPrs(true);
     setPrError(null);
@@ -362,9 +425,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [repoTab, selectedLocalPath, selectedLocal?.remote_url]);
+  }, [view, selectedLocalPath, selectedLocal?.remote_url]);
 
-  // Load PR diff with cancellation guard
+  // Load PR diff
   useEffect(() => {
     if (!selectedLocalPath || !selectedPr) {
       setPrDiff(null);
@@ -394,7 +457,7 @@ export default function App() {
     };
   }, [selectedLocalPath, selectedPr, prDiffFull, notify]);
 
-  // Load file diff with cancellation guard
+  // Load file diff
   useEffect(() => {
     if (!selectedLocalPath || !selectedFile) {
       setFileDiff(null);
@@ -419,7 +482,7 @@ export default function App() {
     };
   }, [selectedLocalPath, selectedFile, diffMode, fileDiffFull]);
 
-  // Load commit diff with cancellation guard
+  // Load commit diff
   useEffect(() => {
     if (!selectedLocalPath || !selectedCommit) {
       setCommitDiff(null);
@@ -444,46 +507,19 @@ export default function App() {
 
   const activeGhAccount = accounts.find((a) => a.active)?.username ?? "";
 
-  // Deduplicate Remote Only by owner/name (fixes bug where same repo name under two accounts was hidden!)
+  // Deduplicate Remote Only by owner/name
   const localKeysLower = useMemo(
-    () =>
-      new Set(
-        localRepos.map((r) => `${r.owner}/${r.name}`.toLowerCase())
-      ),
+    () => new Set(localRepos.map((r) => `${r.owner}/${r.name}`.toLowerCase())),
     [localRepos]
   );
 
-  const sidebarItems = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const locals = localRepos
-      .filter((r) => selectedAccount === "all" || r.owner === selectedAccount)
-      .filter((r) => {
-        if (statusFilter === "dirty") return r.dirty_count > 0;
-        if (statusFilter === "ahead") return r.ahead > 0;
-        if (statusFilter === "behind") return r.behind > 0;
-        if (statusFilter === "remote") return false;
-        return true;
-      })
-      .filter(
-        (r) =>
-          !q ||
-          r.name.toLowerCase().includes(q) ||
-          r.branch.toLowerCase().includes(q) ||
-          r.path.toLowerCase().includes(q)
-      );
-
-    const remotes: RemoteRepo[] =
-      statusFilter === "dirty" || statusFilter === "ahead" || statusFilter === "behind"
-        ? []
-        : (selectedAccount === "all"
-            ? Object.values(remoteByAccount).flat()
-            : remoteByAccount[selectedAccount] ?? []
-          )
-            .filter((r) => !localKeysLower.has(r.name_with_owner.toLowerCase()))
-            .filter((r) => !q || r.name.toLowerCase().includes(q));
-
-    return { locals, remotes };
-  }, [localRepos, remoteByAccount, selectedAccount, statusFilter, query, localKeysLower]);
+  const availableRemotes = useMemo(() => {
+    const list =
+      selectedAccount === "all"
+        ? Object.values(remoteByAccount).flat()
+        : remoteByAccount[selectedAccount] ?? [];
+    return list.filter((r) => !localKeysLower.has(r.name_with_owner.toLowerCase()));
+  }, [remoteByAccount, selectedAccount, localKeysLower]);
 
   const expectedEmail = selectedLocal ? cfg.account_emails[selectedLocal.owner] : undefined;
   const identityMismatch =
@@ -496,6 +532,13 @@ export default function App() {
     try {
       const msg = await invoke<string>("git_action", { path, action });
       notify(msg);
+      if (action === "fetch") {
+        setLastFetchedMap((prev) => {
+          const next = { ...prev, [path]: Date.now() };
+          lastFetchedRef.current = next;
+          return next;
+        });
+      }
       await refreshOne(path);
     } catch (err) {
       notify(`Error: ${String(err)}`);
@@ -554,368 +597,281 @@ export default function App() {
   const selectLocal = (path: string) => {
     setSelectedRemote(null);
     setSelectedLocalPath(path);
+    if (view === "prs") setView("changes");
     persistConfig({ ...cfg, last_selected_path: path });
   };
 
   return (
-    <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
-      {/* Top Bar */}
-      <header className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3.5 py-2">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-            <GitBranch size={16} />
-          </div>
-          <span className="text-sm font-semibold tracking-tight">Git Radar</span>
-          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
-            {localRepos.length} local
-            {syncingRemote
-              ? " · syncing GH…"
-              : ` · ${Object.values(remoteByAccount).flat().length} remote`}
-          </span>
-          {remoteError && (
-            <span
-              className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
-              title={remoteError}
-            >
-              GH offline/auth warning
-            </span>
-          )}
-        </div>
+    <div className="flex h-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      <TopBar
+        accounts={accounts}
+        selectedAccount={selectedAccount}
+        onSelectAccount={setSelectedAccount}
+        onSwitchGhAccount={async (username) => {
+          try {
+            const msg = await invoke<string>("switch_account", { username });
+            notify(msg);
+            const fresh = await invoke<GhAccount[]>("list_accounts");
+            setAccounts(fresh);
+          } catch (err) {
+            notify(String(err));
+          }
+        }}
+        localRepos={localRepos}
+        remoteRepos={availableRemotes}
+        pinnedPaths={cfg.pinned_repos}
+        onTogglePin={togglePin}
+        selectedLocal={selectedLocal}
+        selectedRemote={selectedRemote}
+        onSelectLocal={selectLocal}
+        onSelectRemote={(r) => {
+          setSelectedLocalPath(null);
+          setSelectedRemote(r);
+        }}
+        localBranches={detail?.local_branches ?? []}
+        remoteBranches={detail?.remote_branches ?? []}
+        stashes={detail?.stashes ?? []}
+        lastFetchedTs={selectedLocal ? lastFetchedMap[selectedLocal.path] : undefined}
+        remoteError={remoteError}
+        syncing={syncingLocal || syncingRemote}
+        actionBusy={actionBusy}
+        identityMismatch={identityMismatch}
+        expectedEmail={expectedEmail}
+        onFixIdentity={async () => {
+          if (!selectedLocal || !expectedEmail) return;
+          const targetName =
+            cfg.account_names[selectedLocal.owner] ||
+            selectedLocal.user_name ||
+            globalId.name;
+          try {
+            const msg = await invoke<string>("set_identity", {
+              path: selectedLocal.path,
+              name: String(targetName),
+              email: expectedEmail,
+            });
+            notify(msg);
+            await refreshOne(selectedLocal.path);
+          } catch (err) {
+            notify(String(err));
+          }
+        }}
+        onAction={(act) => {
+          if (selectedLocal) runAction(selectedLocal.path, act);
+        }}
+        onRefreshRepo={() =>
+          selectedLocal ? refreshOne(selectedLocal.path) : Promise.resolve()
+        }
+        onRefreshAll={() => {
+          syncLocalOnly(cfg, accounts);
+          syncRemoteRepos(accounts, localRepos);
+        }}
+        onNewRepo={() => setShowCreateModal(true)}
+        onOpenBulk={() => setShowBulk(true)}
+        onOpenPrs={() => setView((v) => (v === "prs" ? "changes" : "prs"))}
+        onOpenSettings={() => setShowSettings(true)}
+        repoDropdownOpen={repoDropdownOpen}
+        setRepoDropdownOpen={setRepoDropdownOpen}
+        branchDropdownOpen={branchDropdownOpen}
+        setBranchDropdownOpen={setBranchDropdownOpen}
+        notify={notify}
+        askConfirm={setConfirmState}
+      />
 
-        {/* Account Switcher */}
-        <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
-          <button
-            onClick={() => setSelectedAccount("all")}
-            className={`rounded-md px-2.5 py-1 transition ${
-              selectedAccount === "all"
-                ? "bg-sky-600 font-medium text-white"
-                : "text-zinc-400 hover:text-zinc-100"
-            }`}
-          >
-            All Accounts
-          </button>
-          {accounts.map((a) => (
-            <button
-              key={a.username}
-              onClick={() => setSelectedAccount(a.username)}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
-                selectedAccount === a.username
-                  ? "bg-sky-600 font-medium text-white"
-                  : "text-zinc-300 hover:bg-zinc-800"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  a.active ? "bg-emerald-400" : "bg-zinc-500"
-                }`}
-              />
-              {a.username}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-1.5 text-xs">
-          {selectedAccount !== "all" && selectedAccount !== activeGhAccount && (
-            <button
-              onClick={async () => {
-                try {
-                  const msg = await invoke<string>("switch_account", {
-                    username: selectedAccount,
-                  });
-                  notify(msg);
-                  const fresh = await invoke<GhAccount[]>("list_accounts");
-                  setAccounts(fresh);
-                } catch (err) {
-                  notify(String(err));
-                }
-              }}
-              className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1.5 font-medium text-emerald-300 hover:bg-emerald-600/30"
-            >
-              <UserCheck size={13} /> Activate {selectedAccount}
-            </button>
-          )}
-          <button
-            onClick={() => setShowBulk(true)}
-            className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-            title="Bulk Fetch / Pull / Push across repos"
-          >
-            <Layers size={12} /> Bulk
-          </button>
-          <button
-            onClick={() => {
-              setShowPalette(true);
-              setPaletteQuery("");
-              setTimeout(() => paletteInputRef.current?.focus(), 20);
-            }}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-100"
-            title="Quick Switch Repo (Ctrl+K)"
-          >
-            Ctrl+K
-          </button>
-          <button
-            onClick={() => {
-              syncLocalOnly(cfg, accounts);
-              syncRemoteRepos(accounts, localRepos);
-            }}
-            disabled={syncingLocal || syncingRemote}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 hover:bg-zinc-800"
-            title="Refresh all local & remote repos (F5)"
-          >
-            <RefreshCw
-              size={13}
-              className={syncingLocal || syncingRemote ? "animate-spin" : ""}
-            />
-          </button>
-          <button
-            onClick={() => setShowSettings(true)}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 hover:bg-zinc-800"
-            title="Settings, Identities & Repositories"
-          >
-            <Settings size={13} />
-          </button>
-        </div>
-      </header>
-
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar
-          query={query}
-          onQueryChange={setQuery}
-          statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
-          locals={sidebarItems.locals}
-          remotes={sidebarItems.remotes}
-          pinnedPaths={cfg.pinned_repos}
-          onTogglePin={togglePin}
-          selectedLocalPath={selectedLocalPath}
-          selectedRemote={selectedRemote}
-          onSelectLocal={selectLocal}
-          onSelectRemote={(r) => {
-            setSelectedLocalPath(null);
-            setSelectedRemote(r);
-          }}
-          onNewRepo={() => setShowCreateModal(true)}
-          onOpenSettings={() => setShowSettings(true)}
-        />
-
-        {/* MAIN WORKSPACE */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {selectedRemote ? (
-            <div className="flex h-full flex-col items-center justify-center p-10 text-center">
-              <div className="max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-                <div className="mb-2 flex items-center justify-center gap-2">
-                  <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] uppercase text-zinc-300">
-                    {selectedRemote.owner}
-                  </span>
-                  <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
-                    {selectedRemote.is_private ? "Private" : "Public"}
-                  </span>
-                  {selectedRemote.language && (
-                    <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] text-sky-300">
-                      {selectedRemote.language}
-                    </span>
-                  )}
-                </div>
-                <h2 className="text-xl font-semibold">{selectedRemote.name}</h2>
-                <p className="mt-2 text-xs text-zinc-400">
-                  {selectedRemote.description || "No description."}
-                </p>
-                <p className="mt-3 text-[11px] text-zinc-500">
-                  Branch: {selectedRemote.default_branch} · Last push:{" "}
-                  {selectedRemote.pushed_at.slice(0, 10)}
-                </p>
-                <div className="mt-5 flex justify-center gap-2">
-                  <button
-                    onClick={async () => {
-                      const targetRoot = cfg.scan_roots[0] || "E:\\Projects";
-                      try {
-                        const msg = await invoke<string>("clone_repo", {
-                          nameWithOwner: selectedRemote.name_with_owner,
-                          targetRoot,
-                        });
-                        notify(msg);
-                        await syncLocalOnly(cfg, accounts);
-                      } catch (err) {
-                        notify(`Clone failed: ${String(err)}`);
-                      }
-                    }}
-                    className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500"
-                  >
-                    <Download size={14} /> Clone to {cfg.scan_roots[0] || "E:\\Projects"}
-                  </button>
-                  <button
-                    onClick={() =>
-                      invoke("open_external", {
-                        target: selectedRemote.url,
-                        kind: "browser",
-                      })
-                    }
-                    className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs hover:bg-zinc-700"
-                  >
-                    <ExternalLink size={13} /> Open on GitHub
-                  </button>
-                </div>
-              </div>
+      {/* MAIN CONTENT */}
+      {selectedRemote ? (
+        <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+          <div className="max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900/60 p-7">
+            <div className="mb-2 flex items-center justify-center gap-2">
+              <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] uppercase text-zinc-300">
+                {selectedRemote.owner}
+              </span>
+              <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
+                {selectedRemote.is_private ? "Private" : "Public"}
+              </span>
+              {selectedRemote.language && (
+                <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] text-sky-300">
+                  {selectedRemote.language}
+                </span>
+              )}
             </div>
-          ) : !selectedLocal ? (
-            <div className="flex h-full items-center justify-center text-sm text-zinc-500">
-              Select a repository from the left sidebar (or press Ctrl+K).
-            </div>
-          ) : (
-            <>
-              <RepoHeader
-                repo={selectedLocal}
-                identityMismatch={identityMismatch}
-                expectedEmail={expectedEmail}
-                busy={actionBusy}
-                onAction={(act) => runAction(selectedLocal.path, act)}
-                onFixIdentity={async () => {
-                  const targetEmail = expectedEmail!;
-                  const targetName =
-                    cfg.account_names[selectedLocal.owner] ||
-                    selectedLocal.user_name ||
-                    globalId.name;
+            <h2 className="text-xl font-semibold">{selectedRemote.name}</h2>
+            <p className="mt-2 text-xs text-zinc-400">
+              {selectedRemote.description || "No description."}
+            </p>
+            <p className="mt-3 text-[11px] text-zinc-500">
+              Branch: {selectedRemote.default_branch} · Last push:{" "}
+              {selectedRemote.pushed_at.slice(0, 10)}
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              <button
+                onClick={async () => {
+                  const targetRoot = cfg.scan_roots[0] || "E:\\Projects";
                   try {
-                    const msg = await invoke<string>("set_identity", {
-                      path: selectedLocal.path,
-                      name: String(targetName),
-                      email: targetEmail,
+                    const msg = await invoke<string>("clone_repo", {
+                      nameWithOwner: selectedRemote.name_with_owner,
+                      targetRoot,
                     });
                     notify(msg);
-                    await refreshOne(selectedLocal.path);
+                    await syncLocalOnly(cfg, accounts);
                   } catch (err) {
-                    notify(String(err));
+                    notify(`Clone failed: ${String(err)}`);
                   }
                 }}
+                className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500"
+              >
+                <Download size={14} /> Clone to {cfg.scan_roots[0] || "E:\\Projects"}
+              </button>
+              <button
+                onClick={() =>
+                  invoke("open_external", {
+                    target: selectedRemote.url,
+                    kind: "browser",
+                  })
+                }
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs hover:bg-zinc-700"
+              >
+                <ExternalLink size={13} /> Open on GitHub
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : !selectedLocal ? (
+        <div className="flex flex-1 items-center justify-center text-sm text-zinc-500">
+          Select a repository from the top bar (or press Ctrl+K).
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* GitHub Desktop-style Changes | History tab strip */}
+          <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/50 text-xs">
+            <div className="flex">
+              <button
+                onClick={() => setView("changes")}
+                className={`flex items-center gap-1.5 border-b-2 px-5 py-2 font-medium transition ${
+                  view === "changes"
+                    ? "border-sky-500 text-zinc-100"
+                    : "border-transparent text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Changes
+                {(detail?.files.length ?? 0) > 0 && (
+                  <span className="rounded bg-zinc-800 px-1.5 py-[1px] text-[10px] text-zinc-200">
+                    {detail!.files.length}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => setView("history")}
+                className={`border-b-2 px-5 py-2 font-medium transition ${
+                  view === "history"
+                    ? "border-sky-500 text-zinc-100"
+                    : "border-transparent text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                History
+              </button>
+              {view === "prs" && (
+                <button className="border-b-2 border-sky-500 px-5 py-2 font-medium text-zinc-100">
+                  Pull Requests
+                </button>
+              )}
+            </div>
+            <div className="px-3 font-mono text-[10px] text-zinc-500">
+              {selectedLocal.path}
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {view === "changes" && (
+              <ChangesPane
+                repo={selectedLocal}
+                files={detail?.files ?? []}
+                selectedFile={selectedFile}
+                onSelectFile={(f) => {
+                  setSelectedFile(f);
+                  setFileDiffFull(false);
+                }}
+                diffMode={diffMode}
+                onDiffModeChange={(m) => {
+                  setDiffMode(m);
+                  setFileDiffFull(false);
+                }}
+                diff={fileDiff}
+                wrap={cfg.diff_wrap}
+                onToggleWrap={() =>
+                  persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
+                }
+                onLoadFullDiff={() => setFileDiffFull(true)}
+                commitSummary={commitSummary}
+                onCommitSummaryChange={setCommitSummary}
+                commitDesc={commitDesc}
+                onCommitDescChange={setCommitDesc}
+                commitAmend={commitAmend}
+                onCommitAmendChange={setCommitAmend}
+                onCommit={handleCommit}
+                onRefresh={() => refreshOne(selectedLocal.path)}
+                notify={notify}
+                askConfirm={setConfirmState}
               />
+            )}
 
-              {/* Sub-tabs */}
-              <div className="flex items-center gap-1 border-b border-zinc-800 px-4 py-1.5 text-xs">
-                {(
-                  [
-                    ["changes", `Changes (${detail?.files.length ?? 0})`],
-                    ["history", `History (${detail?.commits.length ?? 0})`],
-                    ["prs", "PRs"],
-                    ["branches", `Branches & Stash (${detail?.local_branches.length ?? 0})`],
-                  ] as [RepoTab, string][]
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    onClick={() => setRepoTab(id)}
-                    className={`rounded-md px-3 py-1 font-medium transition ${
-                      repoTab === id
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            {view === "history" && (
+              <div className="h-full p-2.5">
+                <HistoryPane
+                  repoPath={selectedLocal.path}
+                  commits={detail?.commits ?? []}
+                  filter={historyFilter}
+                  onFilterChange={setHistoryFilter}
+                  selectedCommit={selectedCommit}
+                  onSelectCommit={(c) => {
+                    setSelectedCommit(c);
+                    setCommitDiffFull(false);
+                  }}
+                  commitDiff={commitDiff}
+                  wrap={cfg.diff_wrap}
+                  onToggleWrap={() =>
+                    persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
+                  }
+                  onLoadFullDiff={() => setCommitDiffFull(true)}
+                  onRefresh={() => refreshOne(selectedLocal.path)}
+                  notify={notify}
+                  askConfirm={setConfirmState}
+                />
               </div>
+            )}
 
-              {/* Active pane */}
-              <div className="min-h-0 flex-1 overflow-hidden p-3">
-                {repoTab === "changes" && (
-                  <ChangesPane
-                    repo={selectedLocal}
-                    files={detail?.files ?? []}
-                    selectedFile={selectedFile}
-                    onSelectFile={(f) => {
-                      setSelectedFile(f);
-                      setFileDiffFull(false);
-                    }}
-                    diffMode={diffMode}
-                    onDiffModeChange={(m) => {
-                      setDiffMode(m);
-                      setFileDiffFull(false);
-                    }}
-                    diff={fileDiff}
-                    wrap={cfg.diff_wrap}
-                    onToggleWrap={() =>
-                      persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
-                    }
-                    onLoadFullDiff={() => setFileDiffFull(true)}
-                    commitSummary={commitSummary}
-                    onCommitSummaryChange={setCommitSummary}
-                    commitDesc={commitDesc}
-                    onCommitDescChange={setCommitDesc}
-                    commitAmend={commitAmend}
-                    onCommitAmendChange={setCommitAmend}
-                    onCommit={handleCommit}
-                    onRefresh={() => refreshOne(selectedLocal.path)}
-                    notify={notify}
-                    askConfirm={setConfirmState}
-                  />
-                )}
-
-                {repoTab === "history" && (
-                  <HistoryPane
-                    repoPath={selectedLocal.path}
-                    commits={detail?.commits ?? []}
-                    filter={historyFilter}
-                    onFilterChange={setHistoryFilter}
-                    selectedCommit={selectedCommit}
-                    onSelectCommit={(c) => {
-                      setSelectedCommit(c);
-                      setCommitDiffFull(false);
-                    }}
-                    commitDiff={commitDiff}
-                    wrap={cfg.diff_wrap}
-                    onToggleWrap={() =>
-                      persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
-                    }
-                    onLoadFullDiff={() => setCommitDiffFull(true)}
-                    onRefresh={() => refreshOne(selectedLocal.path)}
-                    notify={notify}
-                    askConfirm={setConfirmState}
-                  />
-                )}
-
-                {repoTab === "prs" && (
-                  <PrsPane
-                    repo={selectedLocal}
-                    prs={prs}
-                    loading={loadingPrs}
-                    error={prError}
-                    selectedPr={selectedPr}
-                    onSelectPr={(pr) => {
-                      setSelectedPr(pr);
-                      setPrDiffFull(false);
-                    }}
-                    prDiff={prDiff}
-                    loadingDiff={loadingPrDiff}
-                    wrap={cfg.diff_wrap}
-                    onToggleWrap={() =>
-                      persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
-                    }
-                    onLoadFullDiff={() => setPrDiffFull(true)}
-                    onRefresh={() => refreshOne(selectedLocal.path)}
-                    notify={notify}
-                  />
-                )}
-
-                {repoTab === "branches" && (
-                  <BranchesPane
-                    repo={selectedLocal}
-                    localBranches={detail?.local_branches ?? []}
-                    remoteBranches={detail?.remote_branches ?? []}
-                    stashes={detail?.stashes ?? []}
-                    onAction={(act) => runAction(selectedLocal.path, act)}
-                    onRefresh={() => refreshOne(selectedLocal.path)}
-                    notify={notify}
-                    askConfirm={setConfirmState}
-                  />
-                )}
+            {view === "prs" && (
+              <div className="h-full p-2.5">
+                <PrsPane
+                  repo={selectedLocal}
+                  prs={prs}
+                  loading={loadingPrs}
+                  error={prError}
+                  selectedPr={selectedPr}
+                  onSelectPr={(pr) => {
+                    setSelectedPr(pr);
+                    setPrDiffFull(false);
+                  }}
+                  prDiff={prDiff}
+                  loadingDiff={loadingPrDiff}
+                  wrap={cfg.diff_wrap}
+                  onToggleWrap={() =>
+                    persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
+                  }
+                  onLoadFullDiff={() => setPrDiffFull(true)}
+                  onRefresh={() => refreshOne(selectedLocal.path)}
+                  notify={notify}
+                />
               </div>
-            </>
-          )}
-        </main>
-      </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       <BulkModal
         open={showBulk}
         onClose={() => setShowBulk(false)}
-        repos={sidebarItems.locals}
+        repos={localRepos}
         onDone={async () => {
           await syncLocalOnly(cfg, accounts);
         }}
@@ -938,17 +894,6 @@ export default function App() {
         notify={notify}
       />
 
-      <CommandPalette
-        open={showPalette}
-        query={paletteQuery}
-        onQueryChange={setPaletteQuery}
-        inputRef={paletteInputRef}
-        repos={localRepos}
-        onSelect={selectLocal}
-        onClose={() => setShowPalette(false)}
-      />
-
-      {/* Create New GitHub Repo Modal */}
       {showCreateModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"

@@ -1,4 +1,4 @@
-use crate::git_ops::{GhAccount, LocalRepo, RemoteRepo};
+use crate::git_ops::{GhAccount, GlobalIdentity, LocalRepo, RemoteRepo, RepoDetail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,6 +45,14 @@ pub struct CachedSnapshot {
     pub accounts: Vec<GhAccount>,
     pub local_repos: Vec<LocalRepo>,
     pub remote_by_account: BTreeMap<String, Vec<RemoteRepo>>,
+    #[serde(default)]
+    pub global_identity: Option<GlobalIdentity>,
+    #[serde(default)]
+    pub last_repo_path: Option<String>,
+    #[serde(default)]
+    pub last_repo_detail: Option<RepoDetail>,
+    #[serde(default)]
+    pub last_fetched_at: BTreeMap<String, u64>,
 }
 
 fn app_dir() -> Option<PathBuf> {

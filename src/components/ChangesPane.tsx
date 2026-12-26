@@ -1,10 +1,8 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
-  Code2,
-  ExternalLink,
-  FolderOpen,
+  Search,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -56,9 +54,17 @@ export const ChangesPane: React.FC<Props> = ({
   notify,
   askConfirm,
 }) => {
-  const conflicted = files.filter((f) => f.conflicted);
-  const staged = files.filter((f) => f.staged && !f.conflicted);
-  const unstaged = files.filter((f) => (f.unstaged || f.untracked) && !f.conflicted);
+  const [fileFilter, setFileFilter] = useState("");
+
+  const filteredFiles = useMemo(() => {
+    const q = fileFilter.trim().toLowerCase();
+    if (!q) return files;
+    return files.filter((f) => f.path.toLowerCase().includes(q));
+  }, [files, fileFilter]);
+
+  const conflicted = filteredFiles.filter((f) => f.conflicted);
+  const staged = filteredFiles.filter((f) => f.staged && !f.conflicted);
+  const unstaged = filteredFiles.filter((f) => (f.unstaged || f.untracked) && !f.conflicted);
 
   const safeInvoke = async (cmd: string, args: Record<string, unknown>, okMsg?: string) => {
     try {
@@ -79,11 +85,10 @@ export const ChangesPane: React.FC<Props> = ({
         key={`${section}-${f.path}`}
         onClick={() => {
           onSelectFile(f);
-          if (section === "staged") onDiffModeChange("staged");
-          else onDiffModeChange("working");
+          onDiffModeChange(section === "staged" ? "staged" : "working");
         }}
-        className={`flex cursor-pointer items-center gap-2 border-b border-zinc-800/50 px-2.5 py-1.5 text-[11px] ${
-          active ? "bg-sky-600/20" : "hover:bg-zinc-800/50"
+        className={`flex cursor-pointer items-center gap-2 border-b border-zinc-800/40 px-2.5 py-1.5 text-[11.5px] ${
+          active ? "bg-sky-600/20 text-white" : "hover:bg-zinc-800/50"
         }`}
       >
         {section !== "conflict" ? (
@@ -102,20 +107,7 @@ export const ChangesPane: React.FC<Props> = ({
           <AlertTriangle size={12} className="shrink-0 text-rose-400" />
         )}
         <span
-          className={`w-5 shrink-0 font-mono text-[10px] font-bold ${
-            section === "conflict"
-              ? "text-rose-400"
-              : f.untracked
-              ? "text-emerald-400"
-              : section === "staged"
-              ? "text-sky-300"
-              : "text-amber-300"
-          }`}
-        >
-          {f.code}
-        </span>
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-zinc-200"
+          className="min-w-0 flex-1 truncate font-mono"
           title={f.orig_path ? `${f.orig_path} → ${f.path}` : f.path}
         >
           {f.orig_path ? `${f.orig_path} → ${f.path}` : f.path}
@@ -131,7 +123,6 @@ export const ChangesPane: React.FC<Props> = ({
                 )
               }
               className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] text-sky-300 hover:bg-zinc-700"
-              title="Accept current branch version (ours)"
             >
               Ours
             </button>
@@ -144,37 +135,53 @@ export const ChangesPane: React.FC<Props> = ({
                 )
               }
               className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] text-amber-300 hover:bg-zinc-700"
-              title="Accept incoming version (theirs)"
             >
               Theirs
             </button>
           </div>
         ) : (
-          section === "unstaged" && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                askConfirm({
-                  title: f.untracked ? "Move untracked file to Recycle Bin?" : "Discard local changes?",
-                  description: f.untracked
-                    ? `"${f.path}" will be moved to the Windows Recycle Bin so you can recover it if needed.`
-                    : `All unstaged changes to "${f.path}" will be permanently reverted.`,
-                  confirmLabel: f.untracked ? "Move to Recycle Bin" : "Discard",
-                  danger: true,
-                  onConfirm: () =>
-                    safeInvoke(
-                      "discard_file",
-                      { path: repo.path, filePath: f.path, untracked: f.untracked },
-                      f.untracked ? `Moved ${f.path} to Recycle Bin` : `Discarded ${f.path}`
-                    ),
-                });
-              }}
-              className="shrink-0 text-zinc-500 hover:text-rose-400"
-              title={f.untracked ? "Move to Recycle Bin" : "Discard changes"}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              className={`font-mono text-[10px] font-bold ${
+                f.untracked
+                  ? "text-emerald-400"
+                  : section === "staged"
+                  ? "text-sky-300"
+                  : "text-amber-300"
+              }`}
             >
-              <Trash2 size={11} />
-            </button>
-          )
+              {f.code}
+            </span>
+            {section === "unstaged" && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  askConfirm({
+                    title: f.untracked
+                      ? "Move untracked file to Recycle Bin?"
+                      : "Discard local changes?",
+                    description: f.untracked
+                      ? `"${f.path}" will be moved to the Windows Recycle Bin so you can recover it if needed.`
+                      : `All unstaged changes to "${f.path}" will be permanently reverted.`,
+                    confirmLabel: f.untracked ? "Move to Recycle Bin" : "Discard",
+                    danger: true,
+                    onConfirm: () =>
+                      safeInvoke(
+                        "discard_file",
+                        { path: repo.path, filePath: f.path, untracked: f.untracked },
+                        f.untracked
+                          ? `Moved ${f.path} to Recycle Bin`
+                          : `Discarded ${f.path}`
+                      ),
+                  });
+                }}
+                className="text-zinc-500 hover:text-rose-400"
+                title={f.untracked ? "Move to Recycle Bin" : "Discard changes"}
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -188,105 +195,109 @@ export const ChangesPane: React.FC<Props> = ({
     : `Commit to ${repo.branch}`;
 
   return (
-    <div className="flex h-full gap-3">
-      {/* Left file list + commit box */}
-      <div className="flex w-80 shrink-0 flex-col gap-2">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-zinc-300">
-            {files.length} changed file{files.length === 1 ? "" : "s"}
-          </span>
-          <div className="flex gap-1">
-            <button
-              onClick={() => safeInvoke("stage_all", { path: repo.path })}
-              className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
-            >
-              Stage All
-            </button>
-            <button
-              onClick={() => safeInvoke("unstage_all", { path: repo.path })}
-              className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
-            >
-              Unstage
-            </button>
+    <div className="flex h-full min-h-0">
+      {/* LEFT COLUMN (GitHub Desktop exact ergonomics) */}
+      <div className="flex w-72 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
+        <div className="border-b border-zinc-800 p-2">
+          <div className="relative">
+            <Search
+              size={12}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500"
+            />
+            <input
+              value={fileFilter}
+              onChange={(e) => setFileFilter(e.target.value)}
+              placeholder="Filter"
+              className="w-full rounded-md border border-zinc-700 bg-zinc-950 py-1 pl-7 pr-2 text-xs outline-none focus:border-sky-500"
+            />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
+            <span className="font-medium">
+              {files.length} changed file{files.length === 1 ? "" : "s"}
+            </span>
             {files.length > 0 && (
-              <button
-                onClick={() =>
-                  askConfirm({
-                    title: `Discard ALL changes in ${repo.name}?`,
-                    description:
-                      "This runs `git reset --hard HEAD` and `git clean -fd` (permanently deletes untracked files and reverts all staged & unstaged edits).",
-                    confirmLabel: "Discard All",
-                    danger: true,
-                    onConfirm: () =>
-                      safeInvoke("discard_all", { path: repo.path }, "Discarded all changes"),
-                  })
-                }
-                className="rounded bg-rose-950/70 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-900"
-                title="Discard all changes"
-              >
-                <Trash2 size={10} />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => safeInvoke("stage_all", { path: repo.path })}
+                  className="rounded px-1.5 py-0.5 text-[10px] hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  All
+                </button>
+                <button
+                  onClick={() => safeInvoke("unstage_all", { path: repo.path })}
+                  className="rounded px-1.5 py-0.5 text-[10px] hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  None
+                </button>
+                <button
+                  onClick={() =>
+                    askConfirm({
+                      title: `Discard ALL changes in ${repo.name}?`,
+                      description:
+                        "Runs `git reset --hard HEAD` and `git clean -fd`. All uncommitted work will be lost.",
+                      confirmLabel: "Discard All",
+                      danger: true,
+                      onConfirm: () =>
+                        safeInvoke("discard_all", { path: repo.path }, "Discarded all changes"),
+                    })
+                  }
+                  className="rounded p-1 text-rose-400/80 hover:bg-rose-950 hover:text-rose-300"
+                  title="Discard all changes"
+                >
+                  <Trash2 size={10} />
+                </button>
+              </div>
             )}
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
-          {files.length === 0 ? (
-            <div className="p-6 text-center text-xs text-emerald-400">
-              No local changes
-            </div>
-          ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {conflicted.length > 0 && (
             <>
-              {conflicted.length > 0 && (
-                <>
-                  <div className="border-b border-rose-500/20 bg-rose-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-rose-300">
-                    Conflicts ({conflicted.length})
-                  </div>
-                  {conflicted.map((f) => renderFileRow(f, "conflict"))}
-                </>
-              )}
-              {staged.length > 0 && (
-                <>
-                  <div className="border-b border-zinc-800/70 bg-zinc-900/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-                    Staged ({staged.length})
-                  </div>
-                  {staged.map((f) => renderFileRow(f, "staged"))}
-                </>
-              )}
-              {unstaged.length > 0 && (
-                <>
-                  <div className="border-b border-zinc-800/70 bg-zinc-900/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                    Changes ({unstaged.length})
-                  </div>
-                  {unstaged.map((f) => renderFileRow(f, "unstaged"))}
-                </>
-              )}
+              <div className="border-b border-rose-500/20 bg-rose-500/10 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider text-rose-300">
+                Conflicts ({conflicted.length})
+              </div>
+              {conflicted.map((f) => renderFileRow(f, "conflict"))}
+            </>
+          )}
+          {staged.length > 0 && (
+            <>
+              <div className="border-b border-zinc-800/70 bg-zinc-900/90 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider text-sky-300">
+                Staged ({staged.length})
+              </div>
+              {staged.map((f) => renderFileRow(f, "staged"))}
+            </>
+          )}
+          {unstaged.length > 0 && (
+            <>
+              <div className="border-b border-zinc-800/70 bg-zinc-900/90 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider text-zinc-500">
+                Changes ({unstaged.length})
+              </div>
+              {unstaged.map((f) => renderFileRow(f, "unstaged"))}
             </>
           )}
         </div>
 
-        {/* Commit Box */}
-        <div className="flex flex-col gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5">
+        {/* Pinned Commit Box */}
+        <div className="flex flex-col gap-2 border-t border-zinc-800 bg-zinc-900/80 p-2.5">
           <input
             value={commitSummary}
             onChange={(e) => onCommitSummaryChange(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                onCommit(false);
-              }
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") onCommit(false);
             }}
-            placeholder="Summary (required, Ctrl+Enter)"
-            className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+            placeholder="Summary (required)"
+            className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
           />
           <textarea
-            rows={2}
+            rows={3}
             value={commitDesc}
             onChange={(e) => onCommitDescChange(e.target.value)}
-            placeholder="Description (optional)"
-            className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+            placeholder="Description"
+            className="resize-none rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
           />
           <div className="flex items-center justify-between text-[10px] text-zinc-400">
-            <label className="flex cursor-pointer items-center gap-1">
+            <label className="flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
                 checked={commitAmend}
@@ -295,118 +306,159 @@ export const ChangesPane: React.FC<Props> = ({
               Amend last
             </label>
             <button
-              onClick={() =>
-                safeInvoke("undo_last_commit", { path: repo.path })
-              }
+              onClick={() => safeInvoke("undo_last_commit", { path: repo.path })}
               className="flex items-center gap-1 hover:text-zinc-100"
-              title="Undo last commit (keeps changes staged; safe on initial commit)"
+              title="Undo last commit (safe on initial commit)"
             >
-              <Undo2 size={10} /> Undo last commit
+              <Undo2 size={10} /> Undo last
             </button>
           </div>
           <div className="flex gap-1.5">
             <button
               disabled={!commitSummary.trim()}
               onClick={() => onCommit(false)}
-              className="flex-1 truncate rounded bg-zinc-800 px-2 py-1.5 text-xs font-medium hover:bg-zinc-700 disabled:opacity-40"
+              className="flex-1 truncate rounded-md bg-sky-600 px-2 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500"
             >
               {commitTargetLabel}
             </button>
             <button
               disabled={!commitSummary.trim() || !repo.remote_url || repo.is_detached}
               onClick={() => onCommit(true)}
-              className="flex-1 rounded bg-sky-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
               title={
                 commitAmend
-                  ? "Commits with --amend and pushes with --force-with-lease (will confirm)"
+                  ? "Amend & force-push with lease (will confirm)"
                   : "Commit and push"
               }
             >
-              {commitAmend ? "Amend & Push" : "Commit & Push"}
+              {commitAmend ? "Force ↑" : "& Push"}
             </button>
           </div>
         </div>
       </div>
 
-      {/* Right diff viewer or empty quick actions */}
-      <div className="min-w-0 flex-1">
+      {/* RIGHT MAIN CANVAS */}
+      <div className="min-w-0 flex-1 bg-zinc-950">
         {files.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/30 p-8">
-            <h3 className="text-lg font-semibold">No local changes</h3>
-            <p className="mb-5 mt-1 text-xs text-zinc-400">
-              Working tree is clean on <b>{repo.branch}</b>.
-            </p>
-            <div className="flex w-full max-w-md flex-col gap-2">
-              <button
-                onClick={() =>
-                  invoke("open_external", { target: repo.path, kind: "vscode" })
-                }
-                className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-left text-xs hover:border-sky-500/40"
-              >
-                <span>Open repository in Visual Studio Code</span>
-                <Code2 size={14} className="text-sky-400" />
-              </button>
-              <button
-                onClick={() =>
-                  invoke("open_external", { target: repo.path, kind: "explorer" })
-                }
-                className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-left text-xs hover:border-sky-500/40"
-              >
-                <span>Show repository files in Explorer</span>
-                <FolderOpen size={14} className="text-sky-400" />
-              </button>
-              {repo.github_web_url && (
-                <button
+          <div className="flex h-full flex-col items-center justify-center p-10">
+            <div className="w-full max-w-xl">
+              <h2 className="text-3xl font-light tracking-tight text-zinc-100">
+                No local changes
+              </h2>
+              <p className="mb-7 mt-1.5 text-xs text-zinc-400">
+                There are no uncommitted changes in <b className="text-zinc-200">{repo.name}</b>{" "}
+                on <b className="text-sky-300">{repo.branch}</b>. Here are quick actions for what to do next.
+              </p>
+
+              <div className="flex flex-col divide-y divide-zinc-800 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/50">
+                <ActionCard
+                  title="Open the repository in Visual Studio Code"
+                  shortcut={["Ctrl", "Shift", "A"]}
+                  btnLabel="Open in VS Code"
                   onClick={() =>
-                    invoke("open_external", {
-                      target: repo.github_web_url,
-                      kind: "browser",
-                    })
+                    invoke("open_external", { target: repo.path, kind: "vscode" })
                   }
-                  className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-left text-xs hover:border-sky-500/40"
-                >
-                  <span>View repository on GitHub</span>
-                  <ExternalLink size={14} className="text-sky-400" />
-                </button>
-              )}
+                />
+                <ActionCard
+                  title="View the files of your repository in Explorer"
+                  shortcut={["Ctrl", "Shift", "F"]}
+                  btnLabel="Show in Explorer"
+                  onClick={() =>
+                    invoke("open_external", { target: repo.path, kind: "explorer" })
+                  }
+                />
+                <ActionCard
+                  title="Open PowerShell terminal in this repository"
+                  shortcut={["Ctrl", "Shift", "T"]}
+                  btnLabel="Open Terminal"
+                  onClick={() =>
+                    invoke("open_external", { target: repo.path, kind: "terminal" })
+                  }
+                />
+                {repo.github_web_url && (
+                  <ActionCard
+                    title="Open the repository page on GitHub in your browser"
+                    shortcut={["Ctrl", "Shift", "G"]}
+                    btnLabel="View on GitHub"
+                    onClick={() =>
+                      invoke("open_external", {
+                        target: repo.github_web_url,
+                        kind: "browser",
+                      })
+                    }
+                  />
+                )}
+              </div>
             </div>
           </div>
         ) : (
-          <DiffViewer
-            diff={diff}
-            wrap={wrap}
-            onToggleWrap={onToggleWrap}
-            onLoadFull={onLoadFullDiff}
-            title={selectedFile?.path}
-            headerExtra={
-              canToggleStaged && (
-                <div className="flex overflow-hidden rounded border border-zinc-700 text-[10px]">
-                  <button
-                    onClick={() => onDiffModeChange("staged")}
-                    className={`px-2 py-0.5 ${
-                      diffMode === "staged"
-                        ? "bg-sky-600 text-white"
-                        : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    Staged
-                  </button>
-                  <button
-                    onClick={() => onDiffModeChange("working")}
-                    className={`px-2 py-0.5 ${
-                      diffMode === "working"
-                        ? "bg-sky-600 text-white"
-                        : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    Working
-                  </button>
-                </div>
-              )
-            }
-          />
+          <div className="h-full p-2.5">
+            <DiffViewer
+              diff={diff}
+              wrap={wrap}
+              onToggleWrap={onToggleWrap}
+              onLoadFull={onLoadFullDiff}
+              title={selectedFile?.path}
+              headerExtra={
+                canToggleStaged && (
+                  <div className="flex overflow-hidden rounded border border-zinc-700 text-[10px]">
+                    <button
+                      onClick={() => onDiffModeChange("staged")}
+                      className={`px-2 py-0.5 ${
+                        diffMode === "staged"
+                          ? "bg-sky-600 text-white"
+                          : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Staged
+                    </button>
+                    <button
+                      onClick={() => onDiffModeChange("working")}
+                      className={`px-2 py-0.5 ${
+                        diffMode === "working"
+                          ? "bg-sky-600 text-white"
+                          : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Working
+                    </button>
+                  </div>
+                )
+              }
+            />
+          </div>
         )}
       </div>
     </div>
   );
 };
+
+const ActionCard: React.FC<{
+  title: string;
+  shortcut: string[];
+  btnLabel: string;
+  onClick: () => void;
+}> = ({ title, shortcut, btnLabel, onClick }) => (
+  <div className="flex items-center justify-between gap-4 px-5 py-4">
+    <div>
+      <div className="text-[13px] font-medium text-zinc-100">{title}</div>
+      <div className="mt-1 flex items-center gap-1 text-[11px] text-zinc-500">
+        Shortcut:
+        {shortcut.map((k) => (
+          <kbd
+            key={k}
+            className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-[1px] font-mono text-[10px] text-zinc-300"
+          >
+            {k}
+          </kbd>
+        ))}
+      </div>
+    </div>
+    <button
+      onClick={onClick}
+      className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-sky-500/50 hover:bg-zinc-800"
+    >
+      {btnLabel}
+    </button>
+  </div>
+);
