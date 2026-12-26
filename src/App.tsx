@@ -30,11 +30,13 @@ const normalizePath = (p: string) =>
 
 export default function App() {
   const [cfg, setCfg] = useState<AppConfig>({
-    scan_roots: ["E:\\Projects"],
+    scan_roots: [],
+    auto_discover_roots: true,
     manual_repos: [],
     pinned_repos: [],
     account_emails: {},
     account_names: {},
+    repo_accounts: {},
     diff_wrap: false,
     last_selected_path: null,
   });
@@ -177,6 +179,34 @@ export default function App() {
     [persistCacheSnapshot]
   );
 
+  const resolveAccountForRepo = useCallback(
+    (repo: LocalRepo | null): string | null => {
+      if (!repo) return null;
+      const ov = cfg.repo_accounts?.[normalizePath(repo.path)];
+      if (ov) return ov;
+      const ownerL = repo.owner.toLowerCase();
+      const byOwner = accountsRef.current.find(
+        (a) => a.username.toLowerCase() === ownerL
+      );
+      if (byOwner) return byOwner.username;
+      const emailL = repo.user_email.trim().toLowerCase();
+      if (emailL) {
+        for (const [acct, configured] of Object.entries(cfg.account_emails)) {
+          if (configured.trim().toLowerCase() === emailL) return acct;
+        }
+      }
+      const m = repo.remote_url.toLowerCase().match(/^git@github-([^:]+):/);
+      if (m && m[1].length >= 3) {
+        const byAlias = accountsRef.current.find((a) =>
+          a.username.toLowerCase().includes(m[1])
+        );
+        if (byAlias) return byAlias.username;
+      }
+      return null;
+    },
+    [cfg.repo_accounts, cfg.account_emails]
+  );
+
   const syncLocalOnly = useCallback(
     async (activeCfg: AppConfig, currentAccts?: GhAccount[]) => {
       setSyncingLocal(true);
@@ -184,6 +214,7 @@ export default function App() {
         const locals = await invoke<LocalRepo[]>("scan_local", {
           roots: activeCfg.scan_roots,
           manualRepos: activeCfg.manual_repos,
+          autoDiscover: activeCfg.auto_discover_roots ?? true,
         });
         setLocalRepos(locals);
         setSelectedLocalPath((prev) => {
@@ -409,7 +440,10 @@ export default function App() {
     let cancelled = false;
     setLoadingPrs(true);
     setPrError(null);
-    invoke<PullRequestItem[]>("list_prs", { path: selectedLocalPath })
+    invoke<PullRequestItem[]>("list_prs", {
+      path: selectedLocalPath,
+      account: resolveAccountForRepo(selectedLocal),
+    })
       .then((list) => {
         if (!cancelled) setPrs(list);
       })
@@ -439,6 +473,7 @@ export default function App() {
       path: selectedLocalPath,
       number: selectedPr.number,
       full: prDiffFull,
+      account: resolveAccountForRepo(selectedLocal),
     })
       .then((d) => {
         if (!cancelled) setPrDiff(d);
@@ -530,7 +565,12 @@ export default function App() {
   const runAction = async (path: string, action: string) => {
     setActionBusy(true);
     try {
-      const msg = await invoke<string>("git_action", { path, action });
+      const repoObj = localReposRef.current.find((r) => r.path === path) ?? null;
+      const msg = await invoke<string>("git_action", {
+        path,
+        action,
+        account: resolveAccountForRepo(repoObj),
+      });
       notify(msg);
       if (action === "fetch") {
         setLastFetchedMap((prev) => {
@@ -559,6 +599,7 @@ export default function App() {
         description: commitDesc || null,
         amend: commitAmend,
         pushAfter,
+        account: resolveAccountForRepo(selectedLocal),
       });
       notify(msg);
       setCommitSummary("");
@@ -843,6 +884,7 @@ export default function App() {
               <div className="h-full p-2.5">
                 <PrsPane
                   repo={selectedLocal}
+                  account={resolveAccountForRepo(selectedLocal)}
                   prs={prs}
                   loading={loadingPrs}
                   error={prError}
@@ -872,6 +914,7 @@ export default function App() {
         open={showBulk}
         onClose={() => setShowBulk(false)}
         repos={localRepos}
+        resolveAccount={resolveAccountForRepo}
         onDone={async () => {
           await syncLocalOnly(cfg, accounts);
         }}

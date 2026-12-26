@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub scan_roots: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_discover_roots: bool,
     #[serde(default)]
     pub manual_repos: Vec<String>,
     #[serde(default)]
@@ -16,6 +18,9 @@ pub struct AppConfig {
     pub account_emails: BTreeMap<String, String>,
     #[serde(default)]
     pub account_names: BTreeMap<String, String>,
+    /// Optional per-repo GitHub account override (normalized path -> gh username)
+    #[serde(default)]
+    pub repo_accounts: BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub diff_wrap: bool,
     #[serde(default)]
@@ -29,11 +34,13 @@ fn default_true() -> bool {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            scan_roots: vec![r"E:\Projects".to_string()],
+            scan_roots: Vec::new(),
+            auto_discover_roots: true,
             manual_repos: Vec::new(),
             pinned_repos: Vec::new(),
             account_emails: BTreeMap::new(),
             account_names: BTreeMap::new(),
+            repo_accounts: BTreeMap::new(),
             diff_wrap: true,
             last_selected_path: None,
         }

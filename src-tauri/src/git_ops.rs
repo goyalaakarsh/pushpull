@@ -1,9 +1,11 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
@@ -19,6 +21,137 @@ pub fn silent_cmd(prog: &str) -> Command {
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);
     c
+}
+
+/// In-memory session cache of `gh auth token --user <account>`. Never written to disk or logged.
+fn token_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn get_gh_token_for(username: &str) -> Option<String> {
+    let user = username.trim();
+    if user.is_empty() {
+        return None;
+    }
+    if let Ok(map) = token_cache().lock() {
+        if let Some(tok) = map.get(user) {
+            return if tok.is_empty() { None } else { Some(tok.clone()) };
+        }
+    }
+    let out = silent_cmd("gh")
+        .args(["auth", "token", "--user", user])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if let Ok(mut map) = token_cache().lock() {
+        map.insert(user.to_string(), tok.clone());
+    }
+    if tok.is_empty() { None } else { Some(tok) }
+}
+
+pub fn clear_token_cache() {
+    if let Ok(mut map) = token_cache().lock() {
+        map.clear();
+    }
+}
+
+/// Spawn `gh` scoped strictly to `account` via `GH_TOKEN` so multiple accounts run IN PARALLEL
+/// without mutating global `gh auth switch` state.
+pub fn silent_gh_for(account: Option<&str>) -> Command {
+    let mut c = silent_cmd("gh");
+    if let Some(acct) = account {
+        if let Some(tok) = get_gh_token_for(acct) {
+            c.env("GH_TOKEN", tok);
+        }
+    }
+    c
+}
+
+/// Discover default dev/drive roots across Windows drives so repos outside `E:\Projects`
+/// (e.g. `E:\shnoor`, `E:\blackfyre`, `D:\...`, `Documents\GitHub`, etc.) appear automatically.
+pub fn discover_default_roots() -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if p.exists() && p.is_dir() {
+            let s = p.to_string_lossy().into_owned();
+            if !roots.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
+                roots.push(s);
+            }
+        }
+    };
+
+    // Common user-profile dev folders on C: (safe & fast — never full-scans C:\Windows)
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            "Documents\\GitHub",
+            "source\\repos",
+            "Projects",
+            "Code",
+            "Work",
+            "Desktop",
+        ] {
+            push_unique(home.join(rel));
+        }
+    }
+
+    // All non-system drives (D:\, E:\, F:\, ...)
+    #[cfg(windows)]
+    {
+        for letter in b'D'..=b'Z' {
+            let drive = format!("{}:\\", letter as char);
+            push_unique(PathBuf::from(drive));
+        }
+    }
+
+    roots
+}
+
+/// Infer which logged-in `gh` account owns/should authenticate a given repo.
+pub fn infer_gh_account(
+    owner: &str,
+    user_email: &str,
+    remote_url: &str,
+    accounts: &[GhAccount],
+    account_emails: &std::collections::BTreeMap<String, String>,
+    explicit_override: Option<&str>,
+) -> Option<String> {
+    if let Some(ov) = explicit_override {
+        if !ov.trim().is_empty() {
+            return Some(ov.trim().to_string());
+        }
+    }
+    let owner_l = owner.to_lowercase();
+    if let Some(a) = accounts.iter().find(|a| a.username.to_lowercase() == owner_l) {
+        return Some(a.username.clone());
+    }
+    // Match by repo's local user.email against configured account_emails
+    let email_l = user_email.trim().to_lowercase();
+    if !email_l.is_empty() {
+        for (acct, configured_email) in account_emails {
+            if configured_email.trim().eq_ignore_ascii_case(&email_l) {
+                return Some(acct.clone());
+            }
+        }
+    }
+    // Soft heuristic: match SSH alias / URL suffix (e.g. `github-shnoor` <-> `aakarshnoor`)
+    let url_l = remote_url.to_lowercase();
+    if let Some(after_at) = url_l.strip_prefix("git@") {
+        if let Some((host, _)) = after_at.split_once(':') {
+            if let Some(alias) = host.strip_prefix("github-").filter(|s| s.len() >= 3) {
+                if let Some(a) = accounts
+                    .iter()
+                    .find(|a| a.username.to_lowercase().contains(alias))
+                {
+                    return Some(a.username.clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,7 +324,8 @@ pub fn switch_gh_account(username: &str) -> Result<String, String> {
 }
 
 pub fn list_remote_repos(account: &str) -> Result<Vec<RemoteRepo>, String> {
-    let out = silent_cmd("gh")
+    // Use per-account GH_TOKEN so both personal & company repos sync IN PARALLEL!
+    let out = silent_gh_for(Some(account))
         .args([
             "repo",
             "list",
@@ -261,12 +395,13 @@ pub fn list_remote_repos(account: &str) -> Result<Vec<RemoteRepo>, String> {
 }
 
 pub fn clone_remote_repo(name_with_owner: &str, target_root: &str) -> Result<String, String> {
+    let owner = name_with_owner.split('/').next();
     let repo_name = name_with_owner.split('/').last().unwrap_or(name_with_owner);
     let dest = PathBuf::from(target_root).join(repo_name);
     if dest.exists() {
         return Err(format!("Folder already exists: {}", dest.display()));
     }
-    let out = silent_cmd("gh")
+    let out = silent_gh_for(owner)
         .args(["repo", "clone", name_with_owner])
         .arg(&dest)
         .output()
@@ -324,7 +459,7 @@ pub fn create_github_repo(
     }
     let vis = if is_private { "--private" } else { "--public" };
     let slug = format!("{acct}/{repo}");
-    let out = silent_cmd("gh")
+    let out = silent_gh_for(Some(acct))
         .args(["repo", "create", &slug, vis, "--description", description])
         .output()
         .map_err(|e| format!("gh repo create: {e}"))?;
@@ -335,7 +470,11 @@ pub fn create_github_repo(
     }
 }
 
-pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec<LocalRepo>, String> {
+pub fn scan_local_roots(
+    roots: &[String],
+    manual_repos: &[String],
+    auto_discover: bool,
+) -> Result<Vec<LocalRepo>, String> {
     let mut seen = std::collections::HashSet::new();
     let mut repo_roots: Vec<PathBuf> = Vec::new();
 
@@ -349,12 +488,27 @@ pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec
         }
     }
 
-    for root_str in roots {
-        let root = PathBuf::from(root_str.trim());
-        if !root.exists() {
-            continue;
+    // Build effective (path, max_depth) scan list: user roots (depth 6) + discovered drives (depth 4)
+    let mut scan_targets: Vec<(PathBuf, usize)> = Vec::new();
+    let mut seen_roots = std::collections::HashSet::new();
+    for r in roots {
+        let p = PathBuf::from(r.trim());
+        if p.exists() && seen_roots.insert(normalize_path_key(&p)) {
+            scan_targets.push((p, 6));
         }
-        let mut it = WalkDir::new(&root).max_depth(6).into_iter();
+    }
+    if auto_discover {
+        for r in discover_default_roots() {
+            let p = PathBuf::from(r);
+            let is_drive_root = p.parent().is_none();
+            if p.exists() && seen_roots.insert(normalize_path_key(&p)) {
+                scan_targets.push((p, if is_drive_root { 4 } else { 5 }));
+            }
+        }
+    }
+
+    for (root, max_depth) in scan_targets {
+        let mut it = WalkDir::new(&root).max_depth(max_depth).into_iter();
         while let Some(res) = it.next() {
             let Ok(entry) = res else { continue };
             let name = entry.file_name().to_string_lossy();
@@ -374,8 +528,9 @@ pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec
             if !entry.file_type().is_dir() {
                 continue;
             }
+            let name_l = name.to_lowercase();
             if matches!(
-                name.as_ref(),
+                name_l.as_str(),
                 "node_modules"
                     | "target"
                     | "dist"
@@ -392,6 +547,18 @@ pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec
                     | "vendor"
                     | "bin"
                     | "obj"
+                    | "$recycle.bin"
+                    | "system volume information"
+                    | "windows"
+                    | "program files"
+                    | "program files (x86)"
+                    | "programdata"
+                    | "appdata"
+                    | "onedrive"
+                    | "recovery"
+                    | "perflogs"
+                    | "media"
+                    | "exes"
             ) {
                 it.skip_current_dir();
             }
@@ -464,8 +631,8 @@ pub fn set_global_identity(name: &str, email: &str) -> Result<String, String> {
     }
 }
 
-pub fn list_pull_requests(path_str: &str) -> Result<Vec<PullRequestItem>, String> {
-    let out = silent_cmd("gh")
+pub fn list_pull_requests(path_str: &str, account: Option<&str>) -> Result<Vec<PullRequestItem>, String> {
+    let out = silent_gh_for(account)
         .args([
             "pr",
             "list",
@@ -510,8 +677,13 @@ pub fn list_pull_requests(path_str: &str) -> Result<Vec<PullRequestItem>, String
         .collect())
 }
 
-pub fn get_pr_diff(path_str: &str, number: i64, full: bool) -> Result<DiffResult, String> {
-    let out = silent_cmd("gh")
+pub fn get_pr_diff(
+    path_str: &str,
+    number: i64,
+    full: bool,
+    account: Option<&str>,
+) -> Result<DiffResult, String> {
+    let out = silent_gh_for(account)
         .args(["pr", "diff", &number.to_string()])
         .current_dir(path_str)
         .output()
@@ -523,8 +695,8 @@ pub fn get_pr_diff(path_str: &str, number: i64, full: bool) -> Result<DiffResult
     Ok(build_diff_result(&raw, if full { usize::MAX } else { 800 }))
 }
 
-pub fn checkout_pr(path_str: &str, number: i64) -> Result<String, String> {
-    let out = silent_cmd("gh")
+pub fn checkout_pr(path_str: &str, number: i64, account: Option<&str>) -> Result<String, String> {
+    let out = silent_gh_for(account)
         .args(["pr", "checkout", &number.to_string()])
         .current_dir(path_str)
         .output()
@@ -928,7 +1100,25 @@ pub fn get_commit_diff(path_str: &str, hash: &str, full: bool) -> DiffResult {
 }
 
 pub fn run_git_checked(path_str: &str, args: &[&str]) -> Result<String, String> {
-    let out = silent_cmd("git")
+    run_git_for_account(path_str, args, None)
+}
+
+/// Run a `git` command authenticated as a specific `gh` account (for parallel personal + company HTTPS ops!).
+/// SSH remotes (e.g. `git@github-shnoor:...`) ignore `GH_TOKEN` and continue using `~/.ssh/config` natively.
+pub fn run_git_for_account(
+    path_str: &str,
+    args: &[&str],
+    account: Option<&str>,
+) -> Result<String, String> {
+    let mut cmd = silent_cmd("git");
+    if let Some(acct) = account {
+        if let Some(tok) = get_gh_token_for(acct) {
+            cmd.env("GH_TOKEN", tok)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(["-c", "credential.helper=!gh auth git-credential"]);
+        }
+    }
+    let out = cmd
         .arg("-C")
         .arg(path_str)
         .args(args)
@@ -961,13 +1151,13 @@ pub fn commit_count(path_str: &str) -> usize {
         .unwrap_or(0)
 }
 
-pub fn bulk_git_action(paths: Vec<String>, action: &str) -> BulkResult {
+pub fn bulk_git_action(paths: Vec<(String, Option<String>)>, action: &str) -> BulkResult {
     let results: Vec<Result<String, String>> = paths
         .par_iter()
-        .map(|p| match action {
-            "fetch" => run_git_checked(p, &["fetch", "--all", "--prune"]),
-            "pull_ff" => run_git_checked(p, &["pull", "--ff-only"]),
-            "push" => run_git_checked(p, &["push"]),
+        .map(|(p, acct)| match action {
+            "fetch" => run_git_for_account(p, &["fetch", "--all", "--prune"], acct.as_deref()),
+            "pull_ff" => run_git_for_account(p, &["pull", "--ff-only"], acct.as_deref()),
+            "push" => run_git_for_account(p, &["push"], acct.as_deref()),
             other => Err(format!("Unknown bulk action: {other}")),
         })
         .collect();
@@ -975,7 +1165,7 @@ pub fn bulk_git_action(paths: Vec<String>, action: &str) -> BulkResult {
     let mut succeeded = 0usize;
     let mut failed = 0usize;
     let mut messages = Vec::new();
-    for (p, r) in paths.iter().zip(results) {
+    for ((p, _), r) in paths.iter().zip(results) {
         let name = Path::new(p)
             .file_name()
             .and_then(|s| s.to_str())
@@ -1178,6 +1368,54 @@ mod tests {
         assert_eq!(
             normalize_path_key(Path::new(r"E:\Projects\git-radar\")),
             normalize_path_key(Path::new("e:/projects/git-radar"))
+        );
+    }
+
+    #[test]
+    fn infers_parallel_gh_account_from_owner_email_or_ssh_alias() {
+        let accts = vec![
+            GhAccount {
+                username: "goyalaakarsh".into(),
+                active: true,
+            },
+            GhAccount {
+                username: "aakarshnoor".into(),
+                active: false,
+            },
+        ];
+        let mut emails = std::collections::BTreeMap::new();
+        emails.insert("aakarshnoor".into(), "aakarsh@shnoor.com".into());
+
+        // Direct owner match
+        assert_eq!(
+            infer_gh_account("goyalaakarsh", "", "", &accts, &emails, None).as_deref(),
+            Some("goyalaakarsh")
+        );
+        // Org repo matched by local email
+        assert_eq!(
+            infer_gh_account(
+                "aditya-shnoor",
+                "aakarsh@shnoor.com",
+                "git@github-shnoor:aditya-shnoor/shnoor-hrm.git",
+                &accts,
+                &emails,
+                None
+            )
+            .as_deref(),
+            Some("aakarshnoor")
+        );
+        // Org repo matched by SSH alias heuristic even without configured email
+        assert_eq!(
+            infer_gh_account(
+                "aditya-shnoor",
+                "other@example.com",
+                "git@github-shnoor:aditya-shnoor/shnoor-hrm.git",
+                &accts,
+                &std::collections::BTreeMap::new(),
+                None
+            )
+            .as_deref(),
+            Some("aakarshnoor")
         );
     }
 }

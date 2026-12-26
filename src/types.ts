@@ -98,10 +98,12 @@ export interface GlobalIdentity {
 
 export interface AppConfig {
   scan_roots: string[];
+  auto_discover_roots?: boolean;
   manual_repos: string[];
   pinned_repos: string[];
   account_emails: Record<string, string>;
   account_names: Record<string, string>;
+  repo_accounts?: Record<string, string>;
   diff_wrap: boolean;
   last_selected_path: string | null;
 }

@@ -7,6 +7,7 @@ interface Props {
   open: boolean;
   onClose: () => void;
   repos: LocalRepo[];
+  resolveAccount?: (repo: LocalRepo) => string | null;
   onDone: () => Promise<void>;
   notify: (msg: string) => void;
 }
@@ -15,6 +16,7 @@ export const BulkModal: React.FC<Props> = ({
   open,
   onClose,
   repos,
+  resolveAccount,
   onDone,
   notify,
 }) => {
@@ -48,9 +50,18 @@ export const BulkModal: React.FC<Props> = ({
 
     setBusy(true);
     try {
+      const accountsMap: Record<string, string> = {};
+      if (resolveAccount) {
+        for (const p of targets) {
+          const r = repos.find((x) => x.path === p);
+          const acct = r ? resolveAccount(r) : null;
+          if (acct) accountsMap[p] = acct;
+        }
+      }
       const res = await invoke<BulkResult>("bulk_action", {
         paths: targets,
         action,
+        accountsMap,
       });
       setLog(res.messages);
       notify(`Bulk ${action}: ${res.succeeded} ok, ${res.failed} failed`);

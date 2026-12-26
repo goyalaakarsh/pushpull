@@ -76,7 +76,17 @@ async fn list_accounts() -> Result<Vec<GhAccount>, String> {
 
 #[tauri::command]
 async fn switch_account(username: String) -> Result<String, String> {
-    bg_res(move || git_ops::switch_gh_account(&username)).await
+    bg_res(move || {
+        let res = git_ops::switch_gh_account(&username)?;
+        git_ops::clear_token_cache();
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn discover_roots() -> Result<Vec<String>, String> {
+    bg(git_ops::discover_default_roots).await
 }
 
 #[tauri::command]
@@ -115,8 +125,15 @@ async fn create_repo(
 }
 
 #[tauri::command]
-async fn scan_local(roots: Vec<String>, manual_repos: Vec<String>) -> Result<Vec<LocalRepo>, String> {
-    bg_res(move || git_ops::scan_local_roots(&roots, &manual_repos)).await
+async fn scan_local(
+    roots: Vec<String>,
+    manual_repos: Vec<String>,
+    auto_discover: Option<bool>,
+) -> Result<Vec<LocalRepo>, String> {
+    bg_res(move || {
+        git_ops::scan_local_roots(&roots, &manual_repos, auto_discover.unwrap_or(true))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -130,18 +147,28 @@ async fn repo_detail(path: String) -> Result<RepoDetail, String> {
 }
 
 #[tauri::command]
-async fn list_prs(path: String) -> Result<Vec<PullRequestItem>, String> {
-    bg_res(move || git_ops::list_pull_requests(&path)).await
+async fn list_prs(path: String, account: Option<String>) -> Result<Vec<PullRequestItem>, String> {
+    bg_res(move || git_ops::list_pull_requests(&path, account.as_deref())).await
 }
 
 #[tauri::command]
-async fn pr_diff(path: String, number: i64, full: Option<bool>) -> Result<DiffResult, String> {
-    bg_res(move || git_ops::get_pr_diff(&path, number, full.unwrap_or(false))).await
+async fn pr_diff(
+    path: String,
+    number: i64,
+    full: Option<bool>,
+    account: Option<String>,
+) -> Result<DiffResult, String> {
+    bg_res(move || git_ops::get_pr_diff(&path, number, full.unwrap_or(false), account.as_deref()))
+        .await
 }
 
 #[tauri::command]
-async fn checkout_pr(path: String, number: i64) -> Result<String, String> {
-    bg_res(move || git_ops::checkout_pr(&path, number)).await
+async fn checkout_pr(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::checkout_pr(&path, number, account.as_deref())).await
 }
 
 #[tauri::command]
@@ -249,6 +276,7 @@ async fn commit_changes(
     description: Option<String>,
     amend: Option<bool>,
     push_after: bool,
+    account: Option<String>,
 ) -> Result<String, String> {
     bg_res(move || {
         let sum = summary.trim();
@@ -275,7 +303,8 @@ async fn commit_changes(
             } else {
                 vec!["push"]
             };
-            let push_res = git_ops::run_git_checked(&path, &push_args)?;
+            let push_res =
+                git_ops::run_git_for_account(&path, &push_args, account.as_deref())?;
             return Ok(format!("{res} · {push_res}"));
         }
         Ok(res)
@@ -327,12 +356,24 @@ async fn delete_branch(path: String, branch: String, force: bool) -> Result<Stri
 }
 
 #[tauri::command]
-async fn git_action(path: String, action: String) -> Result<String, String> {
+async fn git_action(
+    path: String,
+    action: String,
+    account: Option<String>,
+) -> Result<String, String> {
     bg_res(move || match action.as_str() {
-        "fetch" => git_ops::run_git_checked(&path, &["fetch", "--all", "--prune"]),
-        "pull_ff" => git_ops::run_git_checked(&path, &["pull", "--ff-only"]),
-        "push" => git_ops::run_git_checked(&path, &["push"]),
-        "publish" => git_ops::run_git_checked(&path, &["push", "-u", "origin", "HEAD"]),
+        "fetch" => {
+            git_ops::run_git_for_account(&path, &["fetch", "--all", "--prune"], account.as_deref())
+        }
+        "pull_ff" => {
+            git_ops::run_git_for_account(&path, &["pull", "--ff-only"], account.as_deref())
+        }
+        "push" => git_ops::run_git_for_account(&path, &["push"], account.as_deref()),
+        "publish" => git_ops::run_git_for_account(
+            &path,
+            &["push", "-u", "origin", "HEAD"],
+            account.as_deref(),
+        ),
         "stash" => git_ops::run_git_checked(&path, &["stash", "push", "-u"]),
         "stash_pop" => git_ops::run_git_checked(&path, &["stash", "pop"]),
         "stash_drop" => git_ops::run_git_checked(&path, &["stash", "drop"]),
@@ -352,8 +393,23 @@ async fn set_identity(path: String, name: String, email: String) -> Result<Strin
 }
 
 #[tauri::command]
-async fn bulk_action(paths: Vec<String>, action: String) -> Result<BulkResult, String> {
-    bg(move || git_ops::bulk_git_action(paths, &action)).await
+async fn bulk_action(
+    paths: Vec<String>,
+    action: String,
+    accounts_map: Option<BTreeMap<String, String>>,
+) -> Result<BulkResult, String> {
+    bg(move || {
+        let map = accounts_map.unwrap_or_default();
+        let pairs: Vec<(String, Option<String>)> = paths
+            .into_iter()
+            .map(|p| {
+                let acct = map.get(&p).cloned();
+                (p, acct)
+            })
+            .collect();
+        git_ops::bulk_git_action(pairs, &action)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -376,6 +432,7 @@ pub fn run() {
             save_cache,
             list_accounts,
             switch_account,
+            discover_roots,
             get_global_identity,
             set_global_identity,
             list_remote_repos,

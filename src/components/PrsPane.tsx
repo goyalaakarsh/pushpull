@@ -6,6 +6,7 @@ import type { DiffResult, LocalRepo, PullRequestItem } from "../types";
 
 interface Props {
   repo: LocalRepo;
+  account?: string | null;
   prs: PullRequestItem[];
   loading: boolean;
   error: string | null;
@@ -22,6 +23,7 @@ interface Props {
 
 export const PrsPane: React.FC<Props> = ({
   repo,
+  account,
   prs,
   loading,
   error,
@@ -125,6 +127,7 @@ export const PrsPane: React.FC<Props> = ({
                         const msg = await invoke<string>("checkout_pr", {
                           path: repo.path,
                           number: selectedPr.number,
+                          account: account ?? null,
                         });
                         notify(msg);
                         await onRefresh();

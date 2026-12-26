@@ -229,9 +229,28 @@ export const SettingsModal: React.FC<Props> = ({
 
         {/* Scan Roots */}
         <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-          <h3 className="mb-2 font-semibold text-zinc-200">
-            Scan Root Folders (anywhere on disk)
-          </h3>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="font-semibold text-zinc-200">
+              Scan Root Folders (anywhere on disk)
+            </h3>
+            <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-emerald-300">
+              <input
+                type="checkbox"
+                checked={cfg.auto_discover_roots ?? true}
+                onChange={(e) => {
+                  const next = { ...cfg, auto_discover_roots: e.target.checked };
+                  onSaveConfig(next);
+                  onRescan(next);
+                }}
+              />
+              Auto-discover all drives &amp; folders
+            </label>
+          </div>
+          <p className="mb-2 text-[10.5px] text-zinc-500">
+            When enabled, Git Radar automatically scans non-system drives (D:\, E:\, …) and
+            common dev folders (Documents\GitHub, source\repos, Desktop, …) alongside any custom
+            roots below — finding both personal and company repos automatically.
+          </p>
           <div className="mb-2 flex flex-col gap-1">
             {cfg.scan_roots.map((r) => (
               <div
