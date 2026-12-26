@@ -95,6 +95,23 @@ pub struct BulkResult {
     pub messages: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PullRequestItem {
+    pub number: i64,
+    pub title: String,
+    pub author: String,
+    pub state: String,
+    pub url: String,
+    pub head_ref: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalIdentity {
+    pub name: String,
+    pub email: String,
+}
+
 pub fn list_gh_accounts() -> Vec<GhAccount> {
     let Ok(out) = silent_cmd("gh").args(["auth", "status"]).output() else {
         return Vec::new();
@@ -251,32 +268,48 @@ pub fn create_github_repo(
     }
 }
 
-pub fn scan_local_repos(root_str: &str) -> Result<Vec<LocalRepo>, String> {
-    let root = PathBuf::from(root_str.trim());
-    if !root.exists() {
-        return Err(format!("Folder does not exist: {}", root.display()));
+pub fn scan_local_roots(roots: &[String], manual_repos: &[String]) -> Result<Vec<LocalRepo>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut repo_roots: Vec<PathBuf> = Vec::new();
+
+    for m in manual_repos {
+        let p = PathBuf::from(m.trim());
+        if p.join(".git").exists() {
+            let key = p.to_string_lossy().to_lowercase();
+            if seen.insert(key) {
+                repo_roots.push(p);
+            }
+        }
     }
 
-    let mut repo_roots = Vec::new();
-    let mut it = WalkDir::new(&root).max_depth(5).into_iter();
-    while let Some(res) = it.next() {
-        let Ok(entry) = res else { continue };
-        if !entry.file_type().is_dir() {
+    for root_str in roots {
+        let root = PathBuf::from(root_str.trim());
+        if !root.exists() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            "node_modules" | "target" | "dist" | "build" | ".next" | ".venv" | "built-apps"
-        ) {
-            it.skip_current_dir();
-            continue;
-        }
-        if name == ".git" {
-            if let Some(parent) = entry.path().parent() {
-                repo_roots.push(parent.to_path_buf());
+        let mut it = WalkDir::new(&root).max_depth(6).into_iter();
+        while let Some(res) = it.next() {
+            let Ok(entry) = res else { continue };
+            if !entry.file_type().is_dir() {
+                continue;
             }
-            it.skip_current_dir();
+            let name = entry.file_name().to_string_lossy();
+            if matches!(
+                name.as_ref(),
+                "node_modules" | "target" | "dist" | "build" | ".next" | ".venv" | "built-apps" | ".pnpm-store"
+            ) {
+                it.skip_current_dir();
+                continue;
+            }
+            if name == ".git" {
+                if let Some(parent) = entry.path().parent() {
+                    let key = parent.to_string_lossy().to_lowercase();
+                    if seen.insert(key) {
+                        repo_roots.push(parent.to_path_buf());
+                    }
+                }
+                it.skip_current_dir();
+            }
         }
     }
 
@@ -298,6 +331,96 @@ pub fn scan_local_repos(root_str: &str) -> Result<Vec<LocalRepo>, String> {
     });
 
     Ok(repos)
+}
+
+pub fn refresh_one_repo(path_str: &str) -> Result<LocalRepo, String> {
+    let p = Path::new(path_str);
+    if !p.exists() {
+        return Err("Repo path no longer exists".into());
+    }
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Ok(inspect_local_repo(p, now_secs))
+}
+
+pub fn get_global_identity() -> GlobalIdentity {
+    let name = silent_cmd("git")
+        .args(["config", "--global", "user.name"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let email = silent_cmd("git")
+        .args(["config", "--global", "user.email"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    GlobalIdentity { name, email }
+}
+
+pub fn set_global_identity(name: &str, email: &str) -> Result<String, String> {
+    let out1 = silent_cmd("git")
+        .args(["config", "--global", "user.name", name])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let out2 = silent_cmd("git")
+        .args(["config", "--global", "user.email", email])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out1.status.success() && out2.status.success() {
+        Ok(format!("Updated global identity to {name} <{email}>"))
+    } else {
+        Err("Failed to update global git identity".into())
+    }
+}
+
+pub fn list_pull_requests(path_str: &str) -> Result<Vec<PullRequestItem>, String> {
+    let out = silent_cmd("gh")
+        .args([
+            "pr",
+            "list",
+            "--state",
+            "all",
+            "--limit",
+            "20",
+            "--json",
+            "number,title,author,state,url,headRefName,updatedAt",
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr list: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    Ok(arr
+        .into_iter()
+        .map(|v| PullRequestItem {
+            number: v.get("number").and_then(Value::as_i64).unwrap_or(0),
+            title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            author: v
+                .get("author")
+                .and_then(|a| a.get("login"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            state: v.get("state").and_then(Value::as_str).unwrap_or("").to_string(),
+            url: v.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+            head_ref: v
+                .get("headRefName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            updated_at: v
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+        .collect())
 }
 
 fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {

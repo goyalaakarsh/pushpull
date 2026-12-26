@@ -1,50 +1,71 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
   Cloud,
   Code2,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   GitCommitHorizontal,
+  GitPullRequest,
   Layers,
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  Settings,
   Terminal,
   Trash2,
+  Undo2,
   UserCheck,
+  WrapText,
   X,
 } from "lucide-react";
 import { DiffViewer } from "./components/DiffViewer";
 import type {
+  AppConfig,
   BulkResult,
+  CachedSnapshot,
   CommitItem,
   GhAccount,
+  GlobalIdentity,
   LocalRepo,
+  PullRequestItem,
   RemoteRepo,
   RepoDetail,
   StatusFile,
 } from "./types";
 
-type RepoTab = "changes" | "history" | "branches" | "bulk";
+type RepoTab = "changes" | "history" | "prs" | "branches" | "bulk";
 type StatusFilter = "all" | "dirty" | "ahead" | "behind" | "remote";
 
 export default function App() {
-  const [root, setRoot] = useState("E:\\Projects");
+  const [cfg, setCfg] = useState<AppConfig>({
+    scan_roots: ["E:\\Projects"],
+    manual_repos: [],
+    pinned_repos: [],
+    account_emails: {},
+    account_names: {},
+    diff_wrap: true,
+    last_selected_path: null,
+  });
+  const [globalId, setGlobalId] = useState<GlobalIdentity>({ name: "", email: "" });
   const [accounts, setAccounts] = useState<GhAccount[]>([]);
   const [selectedAccount, setSelectedAccount] = useState<string>("all");
   const [localRepos, setLocalRepos] = useState<LocalRepo[]>([]);
   const [remoteByAccount, setRemoteByAccount] = useState<Record<string, RemoteRepo[]>>({});
-  const [loadingRemote, setLoadingRemote] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [syncingLocal, setSyncingLocal] = useState(false);
+  const [syncingRemote, setSyncingRemote] = useState(false);
 
-  // Sidebar selection
+  // Sidebar & selection
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [selectedLocalPath, setSelectedLocalPath] = useState<string | null>(null);
@@ -53,51 +74,61 @@ export default function App() {
   // Repo workspace
   const [repoTab, setRepoTab] = useState<RepoTab>("changes");
   const [detail, setDetail] = useState<RepoDetail | null>(null);
+  const [prs, setPrs] = useState<PullRequestItem[]>([]);
+  const [loadingPrs, setLoadingPrs] = useState(false);
   const [selectedFile, setSelectedFile] = useState<StatusFile | null>(null);
   const [diffText, setDiffText] = useState("");
   const [selectedCommit, setSelectedCommit] = useState<CommitItem | null>(null);
   const [commitDiffText, setCommitDiffText] = useState("");
-  const [commitMsg, setCommitMsg] = useState("");
+  const [historyFilter, setHistoryFilter] = useState("");
+  const [commitSummary, setCommitSummary] = useState("");
+  const [commitDesc, setCommitDesc] = useState("");
+  const [commitAmend, setCommitAmend] = useState(false);
   const [newBranch, setNewBranch] = useState("");
 
-  // Identity editor
+  // Per-repo identity
   const [idName, setIdName] = useState("");
   const [idEmail, setIdEmail] = useState("");
 
-  // Bulk selection
+  // Bulk
   const [bulkSel, setBulkSel] = useState<Record<string, boolean>>({});
   const [bulkLog, setBulkLog] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  // New GitHub repo modal
+  // Modals
+  const [showSettings, setShowSettings] = useState(false);
+  const [newRootInput, setNewRootInput] = useState("");
+  const [newManualRepoInput, setNewManualRepoInput] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newRepoName, setNewRepoName] = useState("");
   const [newRepoDesc, setNewRepoDesc] = useState("");
   const [newRepoPrivate, setNewRepoPrivate] = useState(true);
+  const [showPalette, setShowPalette] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const paletteInputRef = useRef<HTMLInputElement | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((c) => (c === msg ? null : c)), 4000);
+    setTimeout(() => setToast((c) => (c === msg ? null : c)), 3500);
   };
 
-  const loadAll = useCallback(async () => {
-    setScanning(true);
+  const persistConfig = useCallback(async (next: AppConfig) => {
+    setCfg(next);
     try {
-      const [accts, locals] = await Promise.all([
-        invoke<GhAccount[]>("list_accounts"),
-        invoke<LocalRepo[]>("scan_local", { root }),
-      ]);
-      setAccounts(accts);
-      setLocalRepos(locals);
-      if (locals.length > 0 && !selectedLocalPath && !selectedRemote) {
-        setSelectedLocalPath(locals[0].path);
-      }
-      // Fetch remote repo lists for every logged-in account silently
-      setLoadingRemote(true);
+      await invoke("save_config", { cfg: next });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const syncRemoteRepos = useCallback(
+    async (acctList: GhAccount[], locals: LocalRepo[]) => {
+      if (acctList.length === 0) return;
+      setSyncingRemote(true);
       const map: Record<string, RemoteRepo[]> = {};
       await Promise.all(
-        accts.map(async (a) => {
+        acctList.map(async (a) => {
           try {
             map[a.username] = await invoke<RemoteRepo[]>("list_remote_repos", {
               account: a.username,
@@ -108,27 +139,112 @@ export default function App() {
         })
       );
       setRemoteByAccount(map);
-      setLoadingRemote(false);
-    } catch (err) {
-      notify(`Scan error: ${String(err)}`);
-    } finally {
-      setScanning(false);
-    }
-  }, [root, selectedLocalPath, selectedRemote]);
+      setSyncingRemote(false);
+      invoke("save_cache", {
+        accounts: acctList,
+        localRepos: locals,
+        remoteByAccount: map,
+      }).catch(() => {});
+    },
+    []
+  );
 
+  const syncLocalOnly = useCallback(
+    async (activeCfg: AppConfig, currentAccts?: GhAccount[], currentRemote?: Record<string, RemoteRepo[]>) => {
+      setSyncingLocal(true);
+      try {
+        const locals = await invoke<LocalRepo[]>("scan_local", {
+          roots: activeCfg.scan_roots,
+          manualRepos: activeCfg.manual_repos,
+        });
+        setLocalRepos(locals);
+        setSelectedLocalPath((prev) => {
+          if (prev && locals.some((r) => r.path === prev)) return prev;
+          if (activeCfg.last_selected_path && locals.some((r) => r.path === activeCfg.last_selected_path)) {
+            return activeCfg.last_selected_path;
+          }
+          return locals[0]?.path ?? null;
+        });
+        if (currentAccts && currentRemote) {
+          invoke("save_cache", {
+            accounts: currentAccts,
+            localRepos: locals,
+            remoteByAccount: currentRemote,
+          }).catch(() => {});
+        }
+        return locals;
+      } finally {
+        setSyncingLocal(false);
+      }
+    },
+    []
+  );
+
+  // INSTANT COLD BOOT: hydrate cache first (<20ms), then refresh silently in background!
   useEffect(() => {
-    loadAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    (async () => {
+      const [loadedCfg, cached, gid] = await Promise.all([
+        invoke<AppConfig>("load_config"),
+        invoke<CachedSnapshot>("load_cache"),
+        invoke<GlobalIdentity>("get_global_identity"),
+      ]);
+      setCfg(loadedCfg);
+      setGlobalId(gid);
+      if (cached.accounts.length > 0) setAccounts(cached.accounts);
+      if (cached.local_repos.length > 0) {
+        setLocalRepos(cached.local_repos);
+        const initSel =
+          loadedCfg.last_selected_path &&
+          cached.local_repos.some((r) => r.path === loadedCfg.last_selected_path)
+            ? loadedCfg.last_selected_path
+            : cached.local_repos[0].path;
+        setSelectedLocalPath(initSel);
+      }
+      if (Object.keys(cached.remote_by_account).length > 0) {
+        setRemoteByAccount(cached.remote_by_account);
+      }
+
+      // Non-blocking background refresh
+      const freshAccts = await invoke<GhAccount[]>("list_accounts");
+      setAccounts(freshAccts);
+      const freshLocals = await syncLocalOnly(loadedCfg, freshAccts, cached.remote_by_account);
+      syncRemoteRepos(freshAccts, freshLocals);
+    })();
+  }, [syncLocalOnly, syncRemoteRepos]);
+
+  // Global keyboard shortcuts: Ctrl+K Quick Switch, F5 Refresh
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((p) => !p);
+        setPaletteQuery("");
+        setTimeout(() => paletteInputRef.current?.focus(), 20);
+      } else if (e.key === "Escape") {
+        setShowPalette(false);
+        setShowSettings(false);
+        setShowCreateModal(false);
+      } else if (e.key === "F5") {
+        e.preventDefault();
+        syncLocalOnly(cfg, accounts, remoteByAccount);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cfg, accounts, remoteByAccount, syncLocalOnly]);
 
   const selectedLocal = useMemo(
     () => localRepos.find((r) => r.path === selectedLocalPath) ?? null,
     [localRepos, selectedLocalPath]
   );
 
-  const refreshDetail = useCallback(async (path: string) => {
+  const refreshOne = useCallback(async (path: string) => {
     try {
-      const d = await invoke<RepoDetail>("repo_detail", { path });
+      const [updated, d] = await Promise.all([
+        invoke<LocalRepo>("refresh_single_repo", { path }),
+        invoke<RepoDetail>("repo_detail", { path }),
+      ]);
+      setLocalRepos((prev) => prev.map((r) => (r.path === path ? updated : r)));
       setDetail(d);
       setSelectedFile((prev) => {
         if (prev && d.files.some((f) => f.path === prev.path)) {
@@ -137,7 +253,7 @@ export default function App() {
         return d.files[0] ?? null;
       });
     } catch {
-      setDetail(null);
+      /* ignore */
     }
   }, []);
 
@@ -145,11 +261,26 @@ export default function App() {
     if (selectedLocal) {
       setIdName(selectedLocal.user_name);
       setIdEmail(selectedLocal.user_email);
-      refreshDetail(selectedLocal.path);
+      invoke<RepoDetail>("repo_detail", { path: selectedLocal.path })
+        .then((d) => {
+          setDetail(d);
+          setSelectedFile(d.files[0] ?? null);
+        })
+        .catch(() => setDetail(null));
     } else {
       setDetail(null);
     }
-  }, [selectedLocal, refreshDetail]);
+  }, [selectedLocalPath]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (repoTab === "prs" && selectedLocal?.remote_url) {
+      setLoadingPrs(true);
+      invoke<PullRequestItem[]>("list_prs", { path: selectedLocal.path })
+        .then(setPrs)
+        .catch(() => setPrs([]))
+        .finally(() => setLoadingPrs(false));
+    }
+  }, [repoTab, selectedLocal]);
 
   useEffect(() => {
     if (!selectedLocal || !selectedFile) {
@@ -180,8 +311,6 @@ export default function App() {
   }, [selectedLocal, selectedCommit]);
 
   const activeGhAccount = accounts.find((a) => a.active)?.username ?? "";
-
-  // Build unified sidebar list for the selected account
   const localNamesLower = useMemo(
     () => new Set(localRepos.map((r) => r.name.toLowerCase())),
     [localRepos]
@@ -202,7 +331,8 @@ export default function App() {
         (r) =>
           !q ||
           r.name.toLowerCase().includes(q) ||
-          r.branch.toLowerCase().includes(q)
+          r.branch.toLowerCase().includes(q) ||
+          r.path.toLowerCase().includes(q)
       );
 
     const remotes: RemoteRepo[] =
@@ -218,14 +348,43 @@ export default function App() {
     return { locals, remotes };
   }, [localRepos, remoteByAccount, selectedAccount, statusFilter, query, localNamesLower]);
 
+  const expectedEmail = selectedLocal ? cfg.account_emails[selectedLocal.owner] : undefined;
+  const identityMismatch =
+    Boolean(expectedEmail) &&
+    Boolean(selectedLocal) &&
+    selectedLocal!.user_email.toLowerCase() !== expectedEmail!.toLowerCase();
+
   const runAction = async (path: string, action: string) => {
     try {
       const msg = await invoke<string>("git_action", { path, action });
       notify(msg);
-      await loadAll();
-      await refreshDetail(path);
+      await refreshOne(path);
     } catch (err) {
       notify(`Error: ${String(err)}`);
+    }
+  };
+
+  const handleCommit = async (pushAfter: boolean) => {
+    if (!selectedLocal || !commitSummary.trim()) return;
+    try {
+      // Auto-stage all if nothing is staged (GitHub Desktop convenience!)
+      if (selectedLocal.staged_count === 0 && selectedLocal.dirty_count > 0 && !commitAmend) {
+        await invoke("stage_all", { path: selectedLocal.path });
+      }
+      const msg = await invoke<string>("commit_changes", {
+        path: selectedLocal.path,
+        summary: commitSummary,
+        description: commitDesc || null,
+        amend: commitAmend,
+        pushAfter,
+      });
+      notify(msg);
+      setCommitSummary("");
+      setCommitDesc("");
+      setCommitAmend(false);
+      await refreshOne(selectedLocal.path);
+    } catch (err) {
+      notify(String(err));
     }
   };
 
@@ -251,22 +410,31 @@ export default function App() {
     }
     setBulkBusy(true);
     try {
-      const res = await invoke<BulkResult>("bulk_action", {
-        paths: targets,
-        action,
-      });
+      const res = await invoke<BulkResult>("bulk_action", { paths: targets, action });
       setBulkLog(res.messages);
       notify(`Bulk ${action}: ${res.succeeded} ok, ${res.failed} failed`);
-      await loadAll();
+      await syncLocalOnly(cfg, accounts, remoteByAccount);
     } finally {
       setBulkBusy(false);
     }
   };
 
+  const filteredCommits = useMemo(() => {
+    const list = detail?.commits ?? [];
+    const q = historyFilter.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.subject.toLowerCase().includes(q) ||
+        c.author.toLowerCase().includes(q) ||
+        c.short_hash.toLowerCase().includes(q)
+    );
+  }, [detail, historyFilter]);
+
   return (
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
       {/* Top Bar */}
-      <header className="flex items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950 px-3.5 py-2">
+      <header className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3.5 py-2">
         <div className="flex items-center gap-2.5">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
             <GitBranch size={16} />
@@ -274,13 +442,13 @@ export default function App() {
           <span className="text-sm font-semibold tracking-tight">Git Radar</span>
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
             {localRepos.length} local
-            {loadingRemote
-              ? " · syncing GitHub…"
+            {syncingRemote
+              ? " · syncing GH…"
               : ` · ${Object.values(remoteByAccount).flat().length} remote`}
           </span>
         </div>
 
-        {/* Account Switcher Pills */}
+        {/* Account Switcher */}
         <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
           <button
             onClick={() => setSelectedAccount("all")}
@@ -312,7 +480,7 @@ export default function App() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-1.5 text-xs">
           {selectedAccount !== "all" && selectedAccount !== activeGhAccount && (
             <button
               onClick={async () => {
@@ -321,7 +489,8 @@ export default function App() {
                     username: selectedAccount,
                   });
                   notify(msg);
-                  await loadAll();
+                  const fresh = await invoke<GhAccount[]>("list_accounts");
+                  setAccounts(fresh);
                 } catch (err) {
                   notify(String(err));
                 }
@@ -331,24 +500,43 @@ export default function App() {
               <UserCheck size={13} /> Activate {selectedAccount}
             </button>
           )}
-          <input
-            value={root}
-            onChange={(e) => setRoot(e.target.value)}
-            className="w-36 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs outline-none focus:border-sky-500"
-            title="Local projects root"
-          />
           <button
-            onClick={loadAll}
-            disabled={scanning}
-            className="flex items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1.5 hover:bg-zinc-700"
+            onClick={() => {
+              setShowPalette(true);
+              setPaletteQuery("");
+              setTimeout(() => paletteInputRef.current?.focus(), 20);
+            }}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-100"
+            title="Quick Switch Repo (Ctrl+K)"
           >
-            <RefreshCw size={13} className={scanning ? "animate-spin" : ""} />
+            Ctrl+K
+          </button>
+          <button
+            onClick={() => {
+              syncLocalOnly(cfg, accounts, remoteByAccount);
+              syncRemoteRepos(accounts, localRepos);
+            }}
+            disabled={syncingLocal || syncingRemote}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 hover:bg-zinc-800"
+            title="Refresh all local & remote repos (F5)"
+          >
+            <RefreshCw
+              size={13}
+              className={syncingLocal || syncingRemote ? "animate-spin" : ""}
+            />
+          </button>
+          <button
+            onClick={() => setShowSettings(true)}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 hover:bg-zinc-800"
+            title="Accounts, Scan Roots & Global Identity"
+          >
+            <Settings size={13} />
           </button>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* LEFT SIDEBAR: Fast Repo Switcher */}
+        {/* LEFT SIDEBAR */}
         <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
           <div className="flex flex-col gap-2 border-b border-zinc-800 p-2.5">
             <div className="relative">
@@ -359,7 +547,7 @@ export default function App() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Quick switch repo…"
+                placeholder="Filter repos…"
                 className="w-full rounded-md border border-zinc-700 bg-zinc-950 py-1.5 pl-8 pr-2 text-xs outline-none focus:border-sky-500"
               />
             </div>
@@ -411,6 +599,7 @@ export default function App() {
                     setSelectedRemote(null);
                     setSelectedLocalPath(r.path);
                     setSelectedCommit(null);
+                    persistConfig({ ...cfg, last_selected_path: r.path });
                   }}
                   className={`mb-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
                     active ? "bg-sky-600/20 text-white" : "hover:bg-zinc-800/60"
@@ -431,12 +620,8 @@ export default function App() {
                         {r.dirty_count}
                       </span>
                     )}
-                    {r.ahead > 0 && (
-                      <span className="text-sky-300">↑{r.ahead}</span>
-                    )}
-                    {r.behind > 0 && (
-                      <span className="text-rose-300">↓{r.behind}</span>
-                    )}
+                    {r.ahead > 0 && <span className="text-sky-300">↑{r.ahead}</span>}
+                    {r.behind > 0 && <span className="text-rose-300">↓{r.behind}</span>}
                   </div>
                 </button>
               );
@@ -473,12 +658,19 @@ export default function App() {
             })}
           </div>
 
-          <div className="border-t border-zinc-800 p-2">
+          <div className="flex gap-1.5 border-t border-zinc-800 p-2">
             <button
               onClick={() => setShowCreateModal(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+              className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-sky-600 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
             >
-              <Plus size={13} /> New GitHub Repo
+              <Plus size={13} /> New Repo
+            </button>
+            <button
+              onClick={() => setShowSettings(true)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs hover:bg-zinc-800"
+              title="Add folders / scan roots"
+            >
+              <FolderPlus size={13} />
             </button>
           </div>
         </aside>
@@ -512,20 +704,21 @@ export default function App() {
                 <div className="mt-5 flex justify-center gap-2">
                   <button
                     onClick={async () => {
+                      const targetRoot = cfg.scan_roots[0] || "E:\\Projects";
                       try {
                         const msg = await invoke<string>("clone_repo", {
                           nameWithOwner: selectedRemote.name_with_owner,
-                          targetRoot: root,
+                          targetRoot,
                         });
                         notify(msg);
-                        await loadAll();
+                        await syncLocalOnly(cfg, accounts, remoteByAccount);
                       } catch (err) {
                         notify(`Clone failed: ${String(err)}`);
                       }
                     }}
                     className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500"
                   >
-                    <Download size={14} /> Clone to {root}
+                    <Download size={14} /> Clone to {cfg.scan_roots[0] || "E:\\Projects"}
                   </button>
                   <button
                     onClick={() =>
@@ -543,12 +736,12 @@ export default function App() {
             </div>
           ) : !selectedLocal ? (
             <div className="flex h-full items-center justify-center text-sm text-zinc-500">
-              Select a repository from the left sidebar.
+              Select a repository from the left sidebar (or press Ctrl+K).
             </div>
           ) : (
             <>
               {/* Repo Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-2.5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h2 className="truncate text-base font-semibold">
@@ -569,6 +762,28 @@ export default function App() {
                       <span className="flex items-center gap-0.5 text-[11px] text-rose-300">
                         <ArrowDown size={11} /> {selectedLocal.behind}
                       </span>
+                    )}
+                    {identityMismatch && (
+                      <button
+                        onClick={async () => {
+                          const targetEmail = expectedEmail!;
+                          const targetName =
+                            cfg.account_names[selectedLocal.owner] ||
+                            selectedLocal.user_name ||
+                            globalId.name;
+                          const msg = await invoke<string>("set_identity", {
+                            path: selectedLocal.path,
+                            name: String(targetName),
+                            email: targetEmail,
+                          });
+                          notify(msg);
+                          await refreshOne(selectedLocal.path);
+                        }}
+                        className="flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                        title={`Expected ${expectedEmail} for ${selectedLocal.owner}`}
+                      >
+                        <AlertTriangle size={10} /> Wrong email · Fix
+                      </button>
                     )}
                   </div>
                   <p className="truncate text-[11px] text-zinc-500">
@@ -654,49 +869,64 @@ export default function App() {
               </div>
 
               {/* Repo Sub-Tabs */}
-              <div className="flex items-center gap-1 border-b border-zinc-800 px-4 py-1.5 text-xs">
-                {(
-                  [
-                    ["changes", `Changes (${detail?.files.length ?? 0})`],
-                    ["history", `History (${detail?.commits.length ?? 0})`],
+              <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-1.5 text-xs">
+                <div className="flex items-center gap-1">
+                  {(
                     [
-                      "branches",
-                      `Branches & Stash (${detail?.local_branches.length ?? 0})`,
-                    ],
-                    ["bulk", "Identity & Bulk Ops"],
-                  ] as [RepoTab, string][]
-                ).map(([id, label]) => (
+                      ["changes", `Changes (${detail?.files.length ?? 0})`],
+                      ["history", `History (${detail?.commits.length ?? 0})`],
+                      ["prs", "PRs"],
+                      [
+                        "branches",
+                        `Branches & Stash (${detail?.local_branches.length ?? 0})`,
+                      ],
+                      ["bulk", "Identity & Bulk Ops"],
+                    ] as [RepoTab, string][]
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setRepoTab(id)}
+                      className={`rounded-md px-3 py-1 font-medium ${
+                        repoTab === id
+                          ? "bg-zinc-800 text-zinc-100"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {(repoTab === "changes" || repoTab === "history") && (
                   <button
-                    key={id}
-                    onClick={() => setRepoTab(id)}
-                    className={`rounded-md px-3 py-1 font-medium ${
-                      repoTab === id
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "text-zinc-400 hover:text-zinc-200"
+                    onClick={() =>
+                      persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
+                    }
+                    className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] ${
+                      cfg.diff_wrap
+                        ? "bg-sky-600/20 text-sky-300"
+                        : "bg-zinc-900 text-zinc-400"
                     }`}
+                    title="Toggle word wrap in diff viewer"
                   >
-                    {label}
+                    <WrapText size={12} /> Wrap
                   </button>
-                ))}
+                )}
               </div>
 
-              {/* Repo Sub-Tab Body */}
+              {/* Body */}
               <div className="min-h-0 flex-1 overflow-hidden p-3">
                 {repoTab === "changes" && (
                   <div className="flex h-full gap-3">
                     <div className="flex w-80 shrink-0 flex-col gap-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-semibold text-zinc-300">
-                          Working Tree ({detail?.files.length ?? 0})
+                          {detail?.files.length ?? 0} changed file(s)
                         </span>
                         <div className="flex gap-1">
                           <button
                             onClick={async () => {
-                              await invoke("stage_all", {
-                                path: selectedLocal.path,
-                              });
-                              await refreshDetail(selectedLocal.path);
-                              await loadAll();
+                              await invoke("stage_all", { path: selectedLocal.path });
+                              await refreshOne(selectedLocal.path);
                             }}
                             className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
                           >
@@ -704,23 +934,35 @@ export default function App() {
                           </button>
                           <button
                             onClick={async () => {
-                              await invoke("unstage_all", {
-                                path: selectedLocal.path,
-                              });
-                              await refreshDetail(selectedLocal.path);
-                              await loadAll();
+                              await invoke("unstage_all", { path: selectedLocal.path });
+                              await refreshOne(selectedLocal.path);
                             }}
                             className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
                           >
                             Unstage
                           </button>
+                          {(detail?.files.length ?? 0) > 0 && (
+                            <button
+                              onClick={async () => {
+                                if (confirm(`Discard ALL uncommitted changes in ${selectedLocal.name}?`)) {
+                                  await invoke("discard_all", { path: selectedLocal.path });
+                                  notify("Discarded all changes");
+                                  await refreshOne(selectedLocal.path);
+                                }
+                              }}
+                              className="rounded bg-rose-950/70 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-900"
+                              title="Discard all changes"
+                            >
+                              <Trash2 size={10} />
+                            </button>
+                          )}
                         </div>
                       </div>
 
                       <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
                         {(detail?.files ?? []).length === 0 ? (
                           <div className="p-6 text-center text-xs text-emerald-400">
-                            Working tree clean!
+                            No local changes
                           </div>
                         ) : (
                           detail!.files.map((f) => {
@@ -730,9 +972,7 @@ export default function App() {
                                 key={f.path}
                                 onClick={() => setSelectedFile(f)}
                                 className={`flex cursor-pointer items-center gap-2 border-b border-zinc-800/60 px-2.5 py-1.5 text-[11px] ${
-                                  active
-                                    ? "bg-sky-600/20"
-                                    : "hover:bg-zinc-800/50"
+                                  active ? "bg-sky-600/20" : "hover:bg-zinc-800/50"
                                 }`}
                               >
                                 <input
@@ -742,13 +982,9 @@ export default function App() {
                                   onChange={async () => {
                                     await invoke(
                                       f.staged ? "unstage_file" : "stage_file",
-                                      {
-                                        path: selectedLocal.path,
-                                        filePath: f.path,
-                                      }
+                                      { path: selectedLocal.path, filePath: f.path }
                                     );
-                                    await refreshDetail(selectedLocal.path);
-                                    await loadAll();
+                                    await refreshOne(selectedLocal.path);
                                   }}
                                 />
                                 <span
@@ -774,11 +1010,9 @@ export default function App() {
                                       untracked: f.untracked,
                                     });
                                     notify(`Discarded ${f.path}`);
-                                    await refreshDetail(selectedLocal.path);
-                                    await loadAll();
+                                    await refreshOne(selectedLocal.path);
                                   }}
                                   className="text-zinc-500 hover:text-rose-400"
-                                  title="Discard file changes"
                                 >
                                   <Trash2 size={11} />
                                 </button>
@@ -788,54 +1022,64 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* Commit Box */}
+                      {/* GitHub Desktop-style Commit Box */}
                       <div className="flex flex-col gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5">
+                        <input
+                          value={commitSummary}
+                          onChange={(e) => setCommitSummary(e.target.value)}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                              handleCommit(false);
+                            }
+                          }}
+                          placeholder="Summary (required)"
+                          className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+                        />
                         <textarea
                           rows={2}
-                          value={commitMsg}
-                          onChange={(e) => setCommitMsg(e.target.value)}
-                          placeholder="Commit message (stage files first)…"
-                          className="rounded border border-zinc-700 bg-zinc-950 p-2 text-xs outline-none focus:border-sky-500"
+                          value={commitDesc}
+                          onChange={(e) => setCommitDesc(e.target.value)}
+                          placeholder="Description (optional)"
+                          className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
                         />
+                        <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                          <label className="flex cursor-pointer items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={commitAmend}
+                              onChange={(e) => setCommitAmend(e.target.checked)}
+                            />
+                            Amend last
+                          </label>
+                          <button
+                            onClick={async () => {
+                              try {
+                                const msg = await invoke<string>("undo_last_commit", {
+                                  path: selectedLocal.path,
+                                });
+                                notify(`Undid last commit: ${msg}`);
+                                await refreshOne(selectedLocal.path);
+                              } catch (err) {
+                                notify(String(err));
+                              }
+                            }}
+                            className="flex items-center gap-1 hover:text-zinc-100"
+                            title="git reset --soft HEAD~1"
+                          >
+                            <Undo2 size={10} /> Undo last commit
+                          </button>
+                        </div>
                         <div className="flex gap-1.5">
                           <button
-                            disabled={!commitMsg.trim()}
-                            onClick={async () => {
-                              try {
-                                const msg = await invoke<string>("commit_changes", {
-                                  path: selectedLocal.path,
-                                  message: commitMsg,
-                                  pushAfter: false,
-                                });
-                                notify(msg);
-                                setCommitMsg("");
-                                await refreshDetail(selectedLocal.path);
-                                await loadAll();
-                              } catch (err) {
-                                notify(String(err));
-                              }
-                            }}
+                            disabled={!commitSummary.trim()}
+                            onClick={() => handleCommit(false)}
                             className="flex-1 rounded bg-zinc-800 py-1.5 text-xs font-medium hover:bg-zinc-700 disabled:opacity-40"
                           >
-                            Commit
+                            Commit to {selectedLocal.branch}
                           </button>
                           <button
-                            disabled={!commitMsg.trim()}
-                            onClick={async () => {
-                              try {
-                                const msg = await invoke<string>("commit_changes", {
-                                  path: selectedLocal.path,
-                                  message: commitMsg,
-                                  pushAfter: true,
-                                });
-                                notify(msg);
-                                setCommitMsg("");
-                                await refreshDetail(selectedLocal.path);
-                                await loadAll();
-                              } catch (err) {
-                                notify(String(err));
-                              }
-                            }}
+                            disabled={!commitSummary.trim()}
+                            onClick={() => handleCommit(true)}
                             className="flex-1 rounded bg-sky-600 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
                           >
                             Commit & Push
@@ -844,50 +1088,197 @@ export default function App() {
                       </div>
                     </div>
 
+                    {/* Right Diff or GitHub Desktop-style Quick Actions */}
                     <div className="min-w-0 flex-1">
-                      <DiffViewer diff={diffText} />
+                      {(detail?.files.length ?? 0) === 0 ? (
+                        <div className="flex h-full flex-col items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/30 p-8">
+                          <h3 className="text-lg font-semibold">No local changes</h3>
+                          <p className="mt-1 mb-5 text-xs text-zinc-400">
+                            Working tree is clean on <b>{selectedLocal.branch}</b>.
+                          </p>
+                          <div className="flex w-full max-w-md flex-col gap-2">
+                            <button
+                              onClick={() =>
+                                invoke("open_external", {
+                                  target: selectedLocal.path,
+                                  kind: "vscode",
+                                })
+                              }
+                              className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-left text-xs hover:border-sky-500/40"
+                            >
+                              <span>Open repository in Visual Studio Code</span>
+                              <Code2 size={14} className="text-sky-400" />
+                            </button>
+                            <button
+                              onClick={() =>
+                                invoke("open_external", {
+                                  target: selectedLocal.path,
+                                  kind: "explorer",
+                                })
+                              }
+                              className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-left text-xs hover:border-sky-500/40"
+                            >
+                              <span>Show repository files in Explorer</span>
+                              <FolderOpen size={14} className="text-sky-400" />
+                            </button>
+                            {selectedLocal.github_web_url && (
+                              <button
+                                onClick={() =>
+                                  invoke("open_external", {
+                                    target: selectedLocal.github_web_url,
+                                    kind: "browser",
+                                  })
+                                }
+                                className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-left text-xs hover:border-sky-500/40"
+                              >
+                                <span>View repository on GitHub</span>
+                                <ExternalLink size={14} className="text-sky-400" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <DiffViewer diff={diffText} wrap={cfg.diff_wrap} />
+                      )}
                     </div>
                   </div>
                 )}
 
                 {repoTab === "history" && (
                   <div className="flex h-full gap-3">
-                    <div className="w-96 shrink-0 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
-                      {(detail?.commits ?? []).map((c) => {
-                        const active = selectedCommit?.hash === c.hash;
-                        return (
-                          <button
-                            key={c.hash}
-                            onClick={() => setSelectedCommit(c)}
-                            className={`flex w-full flex-col gap-0.5 border-b border-zinc-800/60 px-3 py-2 text-left text-xs ${
-                              active
-                                ? "bg-sky-600/20"
-                                : "hover:bg-zinc-800/50"
-                            }`}
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <GitCommitHorizontal
-                                size={12}
-                                className="shrink-0 text-sky-400"
-                              />
-                              <span className="truncate font-medium text-zinc-100">
-                                {c.subject}
-                              </span>
+                    <div className="flex w-96 shrink-0 flex-col gap-2">
+                      <input
+                        value={historyFilter}
+                        onChange={(e) => setHistoryFilter(e.target.value)}
+                        placeholder="Search commits, authors, hashes…"
+                        className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+                      />
+                      <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
+                        {filteredCommits.map((c) => {
+                          const active = selectedCommit?.hash === c.hash;
+                          return (
+                            <div
+                              key={c.hash}
+                              onClick={() => setSelectedCommit(c)}
+                              className={`cursor-pointer border-b border-zinc-800/60 px-3 py-2 text-xs ${
+                                active ? "bg-sky-600/20" : "hover:bg-zinc-800/50"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <GitCommitHorizontal
+                                    size={12}
+                                    className="shrink-0 text-sky-400"
+                                  />
+                                  <span className="truncate font-medium text-zinc-100">
+                                    {c.subject}
+                                  </span>
+                                </span>
+                                <div className="flex shrink-0 gap-1">
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      navigator.clipboard.writeText(c.hash);
+                                      notify(`Copied ${c.short_hash}`);
+                                    }}
+                                    className="text-zinc-500 hover:text-zinc-200"
+                                    title="Copy hash"
+                                  >
+                                    <Copy size={11} />
+                                  </button>
+                                  <button
+                                    onClick={async (e) => {
+                                      e.stopPropagation();
+                                      if (confirm(`Revert commit ${c.short_hash}?`)) {
+                                        try {
+                                          const msg = await invoke<string>("revert_commit", {
+                                            path: selectedLocal.path,
+                                            hash: c.hash,
+                                          });
+                                          notify(msg);
+                                          await refreshOne(selectedLocal.path);
+                                        } catch (err) {
+                                          notify(String(err));
+                                        }
+                                      }
+                                    }}
+                                    className="text-zinc-500 hover:text-amber-300"
+                                    title="Revert commit"
+                                  >
+                                    <RotateCcw size={11} />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-zinc-500">
+                                <span className="font-mono text-sky-300">
+                                  {c.short_hash}
+                                </span>{" "}
+                                · {c.author} · {c.rel_time}
+                                {c.refs ? ` · [${c.refs}]` : ""}
+                              </div>
                             </div>
-                            <div className="text-[10px] text-zinc-500">
-                              <span className="font-mono text-sky-300">
-                                {c.short_hash}
-                              </span>{" "}
-                              · {c.author} · {c.rel_time}
-                              {c.refs ? ` · [${c.refs}]` : ""}
-                            </div>
-                          </button>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                     <div className="min-w-0 flex-1">
-                      <DiffViewer diff={commitDiffText} />
+                      <DiffViewer diff={commitDiffText} wrap={cfg.diff_wrap} />
                     </div>
+                  </div>
+                )}
+
+                {repoTab === "prs" && (
+                  <div className="mx-auto flex h-full max-w-4xl flex-col gap-3 overflow-y-auto p-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="flex items-center gap-2 text-sm font-semibold">
+                        <GitPullRequest size={15} className="text-sky-400" /> Pull Requests
+                      </h3>
+                      {selectedLocal.github_web_url && (
+                        <button
+                          onClick={() =>
+                            invoke("open_external", {
+                              target: `${selectedLocal.github_web_url}/compare/${selectedLocal.branch}?expand=1`,
+                              kind: "browser",
+                            })
+                          }
+                          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                        >
+                          Create PR on GitHub
+                        </button>
+                      )}
+                    </div>
+                    {loadingPrs ? (
+                      <p className="text-xs text-zinc-500">Loading PRs…</p>
+                    ) : prs.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
+                        No pull requests found for this repo.
+                      </div>
+                    ) : (
+                      prs.map((pr) => (
+                        <button
+                          key={pr.number}
+                          onClick={() =>
+                            invoke("open_external", {
+                              target: pr.url,
+                              kind: "browser",
+                            })
+                          }
+                          className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-left text-xs hover:border-sky-500/40"
+                        >
+                          <div>
+                            <div className="font-medium text-zinc-100">
+                              #{pr.number} {pr.title}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-zinc-500">
+                              {pr.author} · {pr.head_ref} · {pr.updated_at.slice(0, 10)}
+                            </div>
+                          </div>
+                          <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] uppercase text-sky-300">
+                            {pr.state}
+                          </span>
+                        </button>
+                      ))
+                    )}
                   </div>
                 )}
 
@@ -913,8 +1304,7 @@ export default function App() {
                               });
                               notify(msg);
                               setNewBranch("");
-                              await loadAll();
-                              await refreshDetail(selectedLocal.path);
+                              await refreshOne(selectedLocal.path);
                             } catch (err) {
                               notify(String(err));
                             }
@@ -940,28 +1330,46 @@ export default function App() {
                               {b === selectedLocal.branch ? `● ${b}` : b}
                             </span>
                             {b !== selectedLocal.branch && (
-                              <button
-                                onClick={async () => {
-                                  try {
-                                    const msg = await invoke<string>(
-                                      "checkout_branch",
-                                      {
+                              <div className="flex gap-1">
+                                <button
+                                  onClick={async () => {
+                                    try {
+                                      const msg = await invoke<string>("checkout_branch", {
                                         path: selectedLocal.path,
                                         branch: b,
                                         createNew: false,
+                                      });
+                                      notify(msg);
+                                      await refreshOne(selectedLocal.path);
+                                    } catch (err) {
+                                      notify(String(err));
+                                    }
+                                  }}
+                                  className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
+                                >
+                                  Checkout
+                                </button>
+                                <button
+                                  onClick={async () => {
+                                    if (confirm(`Delete branch '${b}'?`)) {
+                                      try {
+                                        const msg = await invoke<string>("delete_branch", {
+                                          path: selectedLocal.path,
+                                          branch: b,
+                                          force: false,
+                                        });
+                                        notify(msg);
+                                        await refreshOne(selectedLocal.path);
+                                      } catch (err) {
+                                        notify(String(err));
                                       }
-                                    );
-                                    notify(msg);
-                                    await loadAll();
-                                    await refreshDetail(selectedLocal.path);
-                                  } catch (err) {
-                                    notify(String(err));
-                                  }
-                                }}
-                                className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
-                              >
-                                Checkout
-                              </button>
+                                    }
+                                  }}
+                                  className="rounded border border-rose-900 px-1.5 py-0.5 text-[10px] text-rose-300"
+                                >
+                                  Del
+                                </button>
+                              </div>
                             )}
                           </div>
                         ))}
@@ -992,17 +1400,13 @@ export default function App() {
                           ))}
                           <div className="mt-2 flex gap-2">
                             <button
-                              onClick={() =>
-                                runAction(selectedLocal.path, "stash_pop")
-                              }
+                              onClick={() => runAction(selectedLocal.path, "stash_pop")}
                               className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500"
                             >
                               Pop Latest
                             </button>
                             <button
-                              onClick={() =>
-                                runAction(selectedLocal.path, "stash_drop")
-                              }
+                              onClick={() => runAction(selectedLocal.path, "stash_drop")}
                               className="rounded border border-rose-800 px-3 py-1 text-xs text-rose-300 hover:bg-rose-950"
                             >
                               Drop Latest
@@ -1017,12 +1421,10 @@ export default function App() {
                 {repoTab === "bulk" && (
                   <div className="grid h-full grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2">
                     <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-                      <h3 className="mb-1 text-sm font-semibold">
-                        Per-Repo Git Identity
-                      </h3>
+                      <h3 className="mb-1 text-sm font-semibold">Per-Repo Git Identity</h3>
                       <p className="mb-3 text-xs text-zinc-400">
-                        Prevent committing with the wrong email across personal (
-                        <code>goyalaakarsh</code>) & company repos.
+                        Override global git identity specifically for{" "}
+                        <b>{selectedLocal.name}</b>.
                       </p>
                       <div className="flex flex-col gap-2 text-xs">
                         <input
@@ -1046,7 +1448,7 @@ export default function App() {
                                 email: idEmail,
                               });
                               notify(msg);
-                              await loadAll();
+                              await refreshOne(selectedLocal.path);
                             } catch (err) {
                               notify(String(err));
                             }
@@ -1124,6 +1526,225 @@ export default function App() {
         </main>
       </div>
 
+      {/* Settings Modal: Multi-Root, Manual Repos, Global Identity & Account Email Mapping */}
+      {showSettings && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl text-xs">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">
+                Accounts, Scan Roots & Global Identity
+              </h2>
+              <button onClick={() => setShowSettings(false)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+              <h3 className="mb-2 font-semibold text-zinc-200">
+                Global Git Identity
+              </h3>
+              <div className="flex gap-2">
+                <input
+                  value={String(globalId.name)}
+                  onChange={(e) => setGlobalId({ ...globalId, name: e.target.value })}
+                  placeholder="Global user.name"
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5"
+                />
+                <input
+                  value={String(globalId.email)}
+                  onChange={(e) => setGlobalId({ ...globalId, email: e.target.value })}
+                  placeholder="Global user.email"
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5"
+                />
+                <button
+                  onClick={async () => {
+                    const msg = await invoke<string>("set_global_identity", {
+                      name: String(globalId.name),
+                      email: String(globalId.email),
+                    });
+                    notify(msg);
+                  }}
+                  className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+              <h3 className="mb-2 font-semibold text-zinc-200">
+                Default Email per GitHub Account (Mismatch Guard)
+              </h3>
+              <div className="flex flex-col gap-1.5">
+                {accounts.map((a) => (
+                  <div key={a.username} className="flex items-center gap-2">
+                    <span className="w-32 font-medium text-sky-300">{a.username}</span>
+                    <input
+                      value={cfg.account_emails[a.username] ?? ""}
+                      onChange={(e) =>
+                        persistConfig({
+                          ...cfg,
+                          account_emails: {
+                            ...cfg.account_emails,
+                            [a.username]: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="email@domain.com"
+                      className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+              <h3 className="mb-2 font-semibold text-zinc-200">
+                Scan Root Folders (anywhere on disk)
+              </h3>
+              <div className="mb-2 flex flex-col gap-1">
+                {cfg.scan_roots.map((r) => (
+                  <div
+                    key={r}
+                    className="flex items-center justify-between rounded bg-zinc-900 px-2.5 py-1"
+                  >
+                    <span className="font-mono">{r}</span>
+                    <button
+                      onClick={() => {
+                        const next = {
+                          ...cfg,
+                          scan_roots: cfg.scan_roots.filter((x) => x !== r),
+                        };
+                        persistConfig(next);
+                        syncLocalOnly(next, accounts, remoteByAccount);
+                      }}
+                      className="text-zinc-500 hover:text-rose-400"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={newRootInput}
+                  onChange={(e) => setNewRootInput(e.target.value)}
+                  placeholder="D:\Work or C:\Code"
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5"
+                />
+                <button
+                  onClick={() => {
+                    const v = newRootInput.trim();
+                    if (!v || cfg.scan_roots.includes(v)) return;
+                    const next = { ...cfg, scan_roots: [...cfg.scan_roots, v] };
+                    setNewRootInput("");
+                    persistConfig(next);
+                    syncLocalOnly(next, accounts, remoteByAccount);
+                  }}
+                  className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white"
+                >
+                  Add Root
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+              <h3 className="mb-2 font-semibold text-zinc-200">
+                Manually Added Single Repos
+              </h3>
+              <div className="mb-2 flex flex-col gap-1">
+                {cfg.manual_repos.map((r) => (
+                  <div
+                    key={r}
+                    className="flex items-center justify-between rounded bg-zinc-900 px-2.5 py-1"
+                  >
+                    <span className="font-mono">{r}</span>
+                    <button
+                      onClick={() => {
+                        const next = {
+                          ...cfg,
+                          manual_repos: cfg.manual_repos.filter((x) => x !== r),
+                        };
+                        persistConfig(next);
+                        syncLocalOnly(next, accounts, remoteByAccount);
+                      }}
+                      className="text-zinc-500 hover:text-rose-400"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={newManualRepoInput}
+                  onChange={(e) => setNewManualRepoInput(e.target.value)}
+                  placeholder="C:\some\exact\repo"
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5"
+                />
+                <button
+                  onClick={() => {
+                    const v = newManualRepoInput.trim();
+                    if (!v || cfg.manual_repos.includes(v)) return;
+                    const next = { ...cfg, manual_repos: [...cfg.manual_repos, v] };
+                    setNewManualRepoInput("");
+                    persistConfig(next);
+                    syncLocalOnly(next, accounts, remoteByAccount);
+                  }}
+                  className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white"
+                >
+                  Add Repo
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ctrl+K Quick Switch Palette */}
+      {showPalette && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 pt-24"
+          onClick={() => setShowPalette(false)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              ref={paletteInputRef}
+              value={paletteQuery}
+              onChange={(e) => setPaletteQuery(e.target.value)}
+              placeholder="Jump to any repo…"
+              className="w-full border-b border-zinc-800 bg-zinc-950 px-4 py-3 text-sm outline-none"
+            />
+            <div className="max-h-72 overflow-y-auto p-1.5">
+              {localRepos
+                .filter((r) =>
+                  r.name.toLowerCase().includes(paletteQuery.trim().toLowerCase())
+                )
+                .map((r) => (
+                  <button
+                    key={r.path}
+                    onClick={() => {
+                      setSelectedRemote(null);
+                      setSelectedLocalPath(r.path);
+                      setShowPalette(false);
+                      persistConfig({ ...cfg, last_selected_path: r.path });
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-sky-600/20"
+                  >
+                    <span className="font-medium">{r.name}</span>
+                    <span className="text-[10px] text-zinc-500">
+                      {r.owner} · {r.branch}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Create New GitHub Repo Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -1174,7 +1795,7 @@ export default function App() {
                     setShowCreateModal(false);
                     setNewRepoName("");
                     setNewRepoDesc("");
-                    await loadAll();
+                    syncRemoteRepos(accounts, localRepos);
                   } catch (err) {
                     notify(String(err));
                   }
@@ -1196,4 +1817,3 @@ export default function App() {
     </div>
   );
 }
-

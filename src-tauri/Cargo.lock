@@ -1039,6 +1039,7 @@ dependencies = [
 name = "git-radar"
 version = "3.0.0"
 dependencies = [
+ "dirs",
  "rayon",
  "serde",
  "serde_json",
