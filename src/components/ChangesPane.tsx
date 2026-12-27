@@ -10,12 +10,15 @@ import {
 } from "lucide-react";
 import { ConflictResolverModal } from "./ConflictResolverModal";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
+import { BinaryDiffView } from "./BinaryDiffView";
 import { DiffViewer } from "./DiffViewer";
 import { FileBlameModal } from "./FileBlameModal";
 import { ImageDiffView } from "./ImageDiffView";
 
 const isImageFile = (path?: string | null) =>
-  Boolean(path && /\.(png|jpe?g|webp|gif|bmp|ico|svg)$/i.test(path));
+  Boolean(path && /\.(png|jpe?g|webp|gif|bmp|ico|svg|avif|tiff?)$/i.test(path));
+const isRichBinaryFile = (path?: string | null) =>
+  Boolean(path && /\.(pdf|docx|pptx|xlsx|odt|odp|ods)$/i.test(path));
 import type { ConfirmState, DiffResult, LocalRepo, StatusFile } from "../types";
 
 interface Props {
@@ -640,6 +643,12 @@ export const ChangesPane: React.FC<Props> = ({
             <div className="h-full min-h-0 min-w-0 p-2">
               {selectedFile && isImageFile(selectedFile.path) ? (
                 <ImageDiffView
+                  repoPath={repo.path}
+                  filePath={selectedFile.path}
+                  staged={diffMode === "staged"}
+                />
+              ) : selectedFile && (isRichBinaryFile(selectedFile.path) || diff?.is_binary) ? (
+                <BinaryDiffView
                   repoPath={repo.path}
                   filePath={selectedFile.path}
                   staged={diffMode === "staged"}

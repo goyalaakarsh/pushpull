@@ -3,8 +3,9 @@ mod git_ops;
 
 use config::{AppConfig, CachedSnapshot, WindowState};
 use git_ops::{
-    BulkResult, CommitDetail, ConflictFileData, DiffResult, GhAccount, GlobalIdentity,
-    ImageDiffData, LocalRepo, PullRequestItem, RebasePlanEntry, RemoteRepo, RepoDetail,
+    BinaryDiffData, BulkResult, CommitDetail, ConflictFileData, DiffResult, GhAccount,
+    GlobalIdentity, ImageDiffData, LocalRepo, PullRequestItem, RebasePlanEntry, RemoteRepo,
+    RepoDetail,
 };
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeMap;
@@ -120,6 +121,15 @@ async fn image_diff(
     staged: bool,
 ) -> Result<ImageDiffData, String> {
     bg_res(move || git_ops::get_image_diff_data(&path, &file_path, staged)).await
+}
+
+#[tauri::command]
+async fn binary_diff(
+    path: String,
+    file_path: String,
+    staged: bool,
+) -> Result<BinaryDiffData, String> {
+    bg_res(move || git_ops::get_binary_diff_data(&path, &file_path, staged)).await
 }
 
 /// Helper to run blocking git/gh/fs work strictly OFF the Tauri main UI thread.
@@ -1038,6 +1048,7 @@ pub fn run() {
             save_resolved_conflict,
             interactive_rebase,
             image_diff,
+            binary_diff,
             load_config,
             save_config,
             load_cache,

@@ -1192,8 +1192,19 @@ pub fn get_file_diff(
         return match fs::read(&target) {
             Ok(bytes) => {
                 if bytes.iter().take(4096).any(|&b| b == 0) {
+                    let ext = Path::new(file_path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("bin")
+                        .to_uppercase();
+                    let kb = bytes.len() as f64 / 1024.0;
+                    let size_lbl = if kb >= 1024.0 {
+                        format!("{:.2} MB", kb / 1024.0)
+                    } else {
+                        format!("{:.1} KB", kb)
+                    };
                     return DiffResult {
-                        text: "(binary file)".into(),
+                        text: format!("New binary file ({ext}, {size_lbl})"),
                         truncated: false,
                         total_lines: 1,
                         additions: 0,
@@ -1231,6 +1242,53 @@ pub fn get_file_diff(
         vec!["diff", "--", file_path]
     };
     let raw = git_out_raw(path, &args).unwrap_or_default();
+    if raw.trim().is_empty() {
+        // Check if it's a line-ending (CRLF/LF), mode, or binary metadata-only change
+        let summary_args = if staged {
+            vec!["diff", "--cached", "--summary", "--", file_path]
+        } else {
+            vec!["diff", "--summary", "--", file_path]
+        };
+        let summary = git_out(path, &summary_args).unwrap_or_default();
+        let target = path.join(file_path);
+        let size_note = fs::metadata(&target)
+            .ok()
+            .map(|m| {
+                let kb = m.len() as f64 / 1024.0;
+                if kb >= 1024.0 {
+                    format!("{:.2} MB", kb / 1024.0)
+                } else {
+                    format!("{:.1} KB", kb)
+                }
+            })
+            .unwrap_or_default();
+        let is_bin = fs::read(&target)
+            .ok()
+            .map(|b| b.iter().take(4096).any(|&x| x == 0))
+            .unwrap_or(false);
+        let msg = if is_bin {
+            format!(
+                "Binary file changed{}",
+                if size_note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({size_note})")
+                }
+            )
+        } else if !summary.trim().is_empty() {
+            format!("Metadata changed: {}", summary.trim())
+        } else {
+            "Line endings only changed (CRLF ↔ LF) — file content is identical.".to_string()
+        };
+        return DiffResult {
+            text: msg,
+            truncated: false,
+            total_lines: 1,
+            additions: 0,
+            deletions: 0,
+            is_binary: is_bin,
+        };
+    }
     build_diff_result(&raw, max_lines)
 }
 
@@ -2146,6 +2204,10 @@ fn image_mime(file_path: &str) -> &'static str {
         "image/bmp"
     } else if lower.ends_with(".ico") {
         "image/x-icon"
+    } else if lower.ends_with(".avif") {
+        "image/avif"
+    } else if lower.ends_with(".tif") || lower.ends_with(".tiff") {
+        "image/tiff"
     } else {
         "image/png"
     }
@@ -2188,5 +2250,217 @@ pub fn get_image_diff_data(
         after_data_url: after_bytes_vec.map(|b| format!("data:{mime};base64,{}", B64.encode(b))),
         before_bytes,
         after_bytes,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BinaryDiffData {
+    /// "pdf" | "office_text" | "binary"
+    pub kind: String,
+    pub before_bytes: usize,
+    pub after_bytes: usize,
+    pub before_data_url: Option<String>,
+    pub after_data_url: Option<String>,
+    pub extracted_diff: Option<DiffResult>,
+    pub note: String,
+}
+
+fn is_pdf_file(path: &str) -> bool {
+    path.to_lowercase().ends_with(".pdf")
+}
+
+fn is_office_zip_file(path: &str) -> bool {
+    let l = path.to_lowercase();
+    l.ends_with(".docx")
+        || l.ends_with(".pptx")
+        || l.ends_with(".xlsx")
+        || l.ends_with(".odt")
+        || l.ends_with(".odp")
+        || l.ends_with(".ods")
+}
+
+#[cfg(windows)]
+fn extract_office_text(file_path: &Path) -> Option<String> {
+    let p_esc = file_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"Add-Type -AssemblyName System.IO.Compression.FileSystem
+$z = [System.IO.Compression.ZipFile]::OpenRead('{p_esc}')
+try {{
+  $entries = $z.Entries | Where-Object {{
+    $_.FullName -match '^(word/document\.xml|ppt/slides/slide\d+\.xml|xl/sharedStrings\.xml|content\.xml)$'
+  }} | Sort-Object FullName
+  foreach ($e in $entries) {{
+    Write-Output "=== $($e.FullName) ==="
+    $sr = New-Object System.IO.StreamReader($e.Open(), [System.Text.Encoding]::UTF8)
+    $xml = $sr.ReadToEnd()
+    $sr.Close()
+    $txt = $xml -replace '</(a:p|w:p|text:p|si)>', "`n"
+    $txt = $txt -replace '<[^>]+>', ''
+    $txt = [System.Net.WebUtility]::HtmlDecode($txt)
+    $txt -split "`n" | ForEach-Object {{ $t = $_.Trim(); if ($t) {{ Write-Output $t }} }}
+  }}
+}} finally {{ $z.Dispose() }}"#
+    );
+    let out = silent_cmd("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+#[cfg(not(windows))]
+fn extract_office_text(_file_path: &Path) -> Option<String> {
+    None
+}
+
+pub fn get_binary_diff_data(
+    path_str: &str,
+    file_path: &str,
+    staged: bool,
+) -> Result<BinaryDiffData, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let repo = Path::new(path_str);
+    let before_spec = if staged {
+        format!("HEAD:{file_path}")
+    } else {
+        format!(":0:{file_path}")
+    };
+    let before_vec = silent_cmd("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["show", &before_spec])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| o.stdout)
+        .filter(|b| !b.is_empty());
+
+    let after_path = repo.join(file_path);
+    let after_vec = fs::read(&after_path).ok().filter(|b| !b.is_empty());
+
+    let before_bytes = before_vec.as_ref().map(|b| b.len()).unwrap_or(0);
+    let after_bytes = after_vec.as_ref().map(|b| b.len()).unwrap_or(0);
+
+    // 1. Embedded side-by-side PDF preview (up to 12 MB per side)
+    if is_pdf_file(file_path) {
+        const MAX_PDF: usize = 12 * 1024 * 1024;
+        let b_url = before_vec
+            .filter(|b| b.len() <= MAX_PDF)
+            .map(|b| format!("data:application/pdf;base64,{}", B64.encode(b)));
+        let a_url = after_vec
+            .filter(|b| b.len() <= MAX_PDF)
+            .map(|b| format!("data:application/pdf;base64,{}", B64.encode(b)));
+        let note = if b_url.is_none() && before_bytes > MAX_PDF {
+            "Before PDF exceeds 12 MB preview limit."
+        } else if a_url.is_none() && after_bytes > MAX_PDF {
+            "After PDF exceeds 12 MB preview limit."
+        } else {
+            ""
+        };
+        return Ok(BinaryDiffData {
+            kind: "pdf".into(),
+            before_bytes,
+            after_bytes,
+            before_data_url: b_url,
+            after_data_url: a_url,
+            extracted_diff: None,
+            note: note.into(),
+        });
+    }
+
+    // 2. Office XML text extraction + real unified diff (.docx, .pptx, .xlsx, .odt, .odp, .ods)
+    if is_office_zip_file(file_path) {
+        let tmp_dir = std::env::temp_dir().join("pushpull_bindiff");
+        let _ = fs::create_dir_all(&tmp_dir);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let ext = Path::new(file_path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("zip");
+        let old_zip = tmp_dir.join(format!("old_{ts}.{ext}"));
+        let old_txt_file = tmp_dir.join(format!("old_{ts}.txt"));
+        let new_txt_file = tmp_dir.join(format!("new_{ts}.txt"));
+
+        let old_text = if let Some(bv) = &before_vec {
+            if fs::write(&old_zip, bv).is_ok() {
+                let res = extract_office_text(&old_zip);
+                let _ = fs::remove_file(&old_zip);
+                res
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let new_text = if after_path.exists() {
+            extract_office_text(&after_path)
+        } else {
+            None
+        };
+
+        if old_text.is_some() || new_text.is_some() {
+            let _ = fs::write(&old_txt_file, old_text.as_deref().unwrap_or(""));
+            let _ = fs::write(&new_txt_file, new_text.as_deref().unwrap_or(""));
+            let out = silent_cmd("git")
+                .args([
+                    "diff",
+                    "--no-index",
+                    "-U3",
+                    "--",
+                    &old_txt_file.to_string_lossy(),
+                    &new_txt_file.to_string_lossy(),
+                ])
+                .output();
+            let _ = fs::remove_file(&old_txt_file);
+            let _ = fs::remove_file(&new_txt_file);
+
+            if let Ok(o) = out {
+                let raw = String::from_utf8_lossy(&o.stdout);
+                let diff_res = if raw.trim().is_empty() {
+                    DiffResult {
+                        text: "Extracted text is identical — formatting, images, or layout changed."
+                            .into(),
+                        truncated: false,
+                        total_lines: 1,
+                        additions: 0,
+                        deletions: 0,
+                        is_binary: false,
+                    }
+                } else {
+                    build_diff_result(&raw, 1200)
+                };
+                return Ok(BinaryDiffData {
+                    kind: "office_text".into(),
+                    before_bytes,
+                    after_bytes,
+                    before_data_url: None,
+                    after_data_url: None,
+                    extracted_diff: Some(diff_res),
+                    note: "Extracted slide / document / sheet text diff".into(),
+                });
+            }
+        }
+    }
+
+    // 3. Generic binary before/after comparison
+    Ok(BinaryDiffData {
+        kind: "binary".into(),
+        before_bytes,
+        after_bytes,
+        before_data_url: None,
+        after_data_url: None,
+        extracted_diff: None,
+        note: "Binary file — compare sizes or open externally.".into(),
     })
 }

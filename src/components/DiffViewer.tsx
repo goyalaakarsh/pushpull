@@ -283,6 +283,18 @@ export const DiffViewer: React.FC<Props> = ({
       </div>
     );
   }
+  if (diff.is_binary) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-6 text-center">
+        <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-300">
+          Binary file
+        </span>
+        <span className="text-xs text-zinc-400">
+          {diff.text.trim() || "Binary content cannot be displayed as a text diff."}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">

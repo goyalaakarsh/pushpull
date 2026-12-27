@@ -146,3 +146,13 @@ export interface ConfirmState {
 
 export type RepoTab = "changes" | "history" | "prs" | "branches";
 export type StatusFilter = "all" | "dirty" | "ahead" | "behind" | "remote";
+
+export interface BinaryDiffData {
+  kind: "pdf" | "office_text" | "binary";
+  before_bytes: number;
+  after_bytes: number;
+  before_data_url: string | null;
+  after_data_url: string | null;
+  extracted_diff: DiffResult | null;
+  note: string;
+}

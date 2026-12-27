@@ -1115,6 +1115,20 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-2 px-3">
+              {selectedLocal.github_web_url && (
+                <button
+                  onClick={() =>
+                    invoke("open_external", {
+                      target: selectedLocal.github_web_url,
+                      kind: "browser",
+                    })
+                  }
+                  className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-sky-300 hover:border-sky-500/40 hover:bg-sky-600/20 hover:text-sky-200"
+                  title={`Open ${selectedLocal.github_web_url} in browser (Ctrl+Shift+G)`}
+                >
+                  GitHub ↗
+                </button>
+              )}
               <button
                 onClick={() => setShowCompare(true)}
                 className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
