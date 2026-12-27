@@ -1,6 +1,19 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ConfirmState, LocalRepo } from "../types";
+import { DiffViewer } from "./DiffViewer";
+import type { ConfirmState, DiffResult, LocalRepo } from "../types";
+
+interface WorktreeItem {
+  path: string;
+  branch: string;
+  head: string;
+}
+
+interface SubmoduleItem {
+  status: string;
+  hash: string;
+  path: string;
+}
 
 interface Props {
   repo: LocalRepo;
@@ -32,6 +45,13 @@ export const BranchesPane: React.FC<Props> = ({
   const [newTagMsg, setNewTagMsg] = useState("");
   const [reflog, setReflog] = useState<string[]>([]);
   const [showReflog, setShowReflog] = useState(false);
+  const [preflight, setPreflight] = useState<Record<string, boolean | null>>({});
+  const [stashPreviewIdx, setStashPreviewIdx] = useState<number | null>(null);
+  const [stashPreviewDiff, setStashPreviewDiff] = useState<DiffResult | null>(null);
+  const [worktrees, setWorktrees] = useState<WorktreeItem[]>([]);
+  const [newWtDir, setNewWtDir] = useState("");
+  const [newWtBranch, setNewWtBranch] = useState("");
+  const [submodules, setSubmodules] = useState<SubmoduleItem[]>([]);
 
   void onAction;
 
@@ -41,10 +61,23 @@ export const BranchesPane: React.FC<Props> = ({
       .catch(() => setTags([]));
   };
 
+  const loadExtras = () => {
+    invoke<WorktreeItem[]>("list_worktrees", { path: repo.path })
+      .then(setWorktrees)
+      .catch(() => setWorktrees([]));
+    invoke<SubmoduleItem[]>("list_submodules", { path: repo.path })
+      .then(setSubmodules)
+      .catch(() => setSubmodules([]));
+  };
+
   useEffect(() => {
     loadTags();
+    loadExtras();
     setShowReflog(false);
     setReflog([]);
+    setPreflight({});
+    setStashPreviewIdx(null);
+    setStashPreviewDiff(null);
   }, [repo.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleDelete = (branch: string) => {
@@ -160,6 +193,38 @@ export const BranchesPane: React.FC<Props> = ({
                     className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] hover:bg-zinc-700"
                   >
                     Checkout
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        const ok = await invoke<boolean>("conflict_preflight", {
+                          path: repo.path,
+                          targetBranch: b,
+                        });
+                        setPreflight((prev) => ({ ...prev, [b]: ok }));
+                        notify(
+                          ok
+                            ? `Clean merge with '${b}' (no conflicts)`
+                            : `Conflicts detected merging '${b}' into '${repo.branch}'`
+                        );
+                      } catch (err) {
+                        notify(String(err));
+                      }
+                    }}
+                    className={`rounded px-2 py-0.5 text-[10px] ${
+                      preflight[b] === true
+                        ? "bg-emerald-600/25 text-emerald-300"
+                        : preflight[b] === false
+                        ? "bg-rose-600/25 text-rose-300"
+                        : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                    }`}
+                    title="Dry-run conflict check (git merge-tree --write-tree)"
+                  >
+                    {preflight[b] === true
+                      ? "✓ Clean"
+                      : preflight[b] === false
+                      ? "✕ Conflict"
+                      : "Check"}
                   </button>
                   <button
                     onClick={() =>
@@ -292,6 +357,32 @@ export const BranchesPane: React.FC<Props> = ({
                       className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] hover:bg-zinc-700"
                     >
                       Apply
+                    </button>
+                    <button
+                      onClick={async () => {
+                        if (stashPreviewIdx === idx) {
+                          setStashPreviewIdx(null);
+                          setStashPreviewDiff(null);
+                          return;
+                        }
+                        try {
+                          const d = await invoke<DiffResult>("stash_diff", {
+                            path: repo.path,
+                            idx,
+                          });
+                          setStashPreviewIdx(idx);
+                          setStashPreviewDiff(d);
+                        } catch (err) {
+                          notify(String(err));
+                        }
+                      }}
+                      className={`rounded px-1.5 py-0.5 text-[10px] ${
+                        stashPreviewIdx === idx
+                          ? "bg-sky-600/30 text-sky-200"
+                          : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                      }`}
+                    >
+                      Diff
                     </button>
                     <button
                       onClick={async () => {
@@ -542,6 +633,130 @@ export const BranchesPane: React.FC<Props> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+
+        {/* Stash Diff Preview */}
+        {stashPreviewIdx !== null && (
+          <div className="h-60 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
+            <DiffViewer
+              diff={stashPreviewDiff}
+              wrap={true}
+              title={`stash@{${stashPreviewIdx}}`}
+              emptyText="No diff in this stash."
+            />
+          </div>
+        )}
+
+        {/* Worktrees Manager */}
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+          <h3 className="mb-2 text-sm font-semibold">Worktrees ({worktrees.length})</h3>
+          <div className="mb-2 flex gap-1.5 text-xs">
+            <input
+              value={newWtDir}
+              onChange={(e) => setNewWtDir(e.target.value)}
+              placeholder="Folder path (e.g. E:\wt-feat)"
+              className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 outline-none focus:border-sky-500"
+            />
+            <input
+              value={newWtBranch}
+              onChange={(e) => setNewWtBranch(e.target.value)}
+              placeholder="branch"
+              className="w-28 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 outline-none focus:border-sky-500"
+            />
+            <button
+              disabled={!newWtDir.trim() || !newWtBranch.trim()}
+              onClick={async () => {
+                try {
+                  const msg = await invoke<string>("add_worktree", {
+                    path: repo.path,
+                    dir: newWtDir.trim(),
+                    branch: newWtBranch.trim(),
+                  });
+                  notify(msg);
+                  setNewWtDir("");
+                  setNewWtBranch("");
+                  loadExtras();
+                } catch (err) {
+                  notify(String(err));
+                }
+              }}
+              className="rounded bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            >
+              Add
+            </button>
+          </div>
+          <div className="flex flex-col gap-1">
+            {worktrees.map((wt) => (
+              <div
+                key={wt.path}
+                className="flex items-center justify-between gap-2 rounded bg-zinc-950 px-2.5 py-1 text-[11px]"
+              >
+                <span className="min-w-0 flex-1 truncate font-mono text-zinc-300" title={wt.path}>
+                  {wt.path}
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-sky-300">
+                  {wt.branch || wt.head}
+                </span>
+                {wt.path.toLowerCase() !== repo.path.toLowerCase() && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        notify(
+                          await invoke<string>("remove_worktree", {
+                            path: repo.path,
+                            dir: wt.path,
+                          })
+                        );
+                        loadExtras();
+                      } catch (err) {
+                        notify(String(err));
+                      }
+                    }}
+                    className="rounded border border-rose-900 px-1.5 py-0.5 text-[9.5px] text-rose-300 hover:bg-rose-950"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Submodules Manager */}
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="text-sm font-semibold">Submodules ({submodules.length})</h3>
+            <button
+              onClick={async () => {
+                try {
+                  notify(await invoke<string>("update_submodules", { path: repo.path }));
+                  loadExtras();
+                } catch (err) {
+                  notify(String(err));
+                }
+              }}
+              className="rounded bg-zinc-800 px-2.5 py-1 text-[11px] hover:bg-zinc-700"
+            >
+              Init / Update All
+            </button>
+          </div>
+          {submodules.length === 0 ? (
+            <p className="text-xs text-zinc-500">No submodules in this repository.</p>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {submodules.map((sm) => (
+                <div
+                  key={sm.path}
+                  className="flex items-center justify-between rounded bg-zinc-950 px-2.5 py-1 font-mono text-[11px]"
+                >
+                  <span className="truncate text-zinc-200">{sm.path}</span>
+                  <span className="text-[10px] text-sky-300">
+                    {sm.status.trim() || "ok"} · {sm.hash}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>
