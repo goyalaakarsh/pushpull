@@ -46,8 +46,6 @@ export const HistoryPane: React.FC<Props> = ({
   const [fullDiff, setFullDiff] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
-  void detailError;
-  void diffError;
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -173,6 +171,32 @@ export const HistoryPane: React.FC<Props> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         askConfirm({
+                          title: `Cherry-pick commit ${c.short_hash}?`,
+                          description: `Applies "${c.subject}" on top of the current branch.`,
+                          confirmLabel: "Cherry-pick",
+                          onConfirm: async () => {
+                            try {
+                              const msg = await invoke<string>("cherry_pick", {
+                                path: repoPath,
+                                hash: c.hash,
+                              });
+                              notify(msg);
+                              await onRefresh();
+                            } catch (err) {
+                              notify(String(err));
+                            }
+                          },
+                        });
+                      }}
+                      className="text-zinc-500 hover:text-emerald-300"
+                      title="Cherry-pick commit onto current branch"
+                    >
+                      CP
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        askConfirm({
                           title: `Revert commit ${c.short_hash}?`,
                           description: `"${c.subject}" will be undone with a new revert commit.`,
                           confirmLabel: "Revert",
@@ -267,6 +291,11 @@ export const HistoryPane: React.FC<Props> = ({
               {(detail?.files.length ?? 0) === 1 ? "" : "s"}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
+              {detailError && (
+                <div className="m-2 rounded border border-rose-500/30 bg-rose-500/10 p-2 text-[10.5px] text-rose-300">
+                  {detailError}
+                </div>
+              )}
               {(detail?.files ?? []).map((f) => {
                 const active = selectedFile === f.path;
                 return (
@@ -297,15 +326,21 @@ export const HistoryPane: React.FC<Props> = ({
 
           {/* Column 3: Per-file DiffViewer with Split/Unified toggle */}
           <div className="min-w-0 flex-1">
-            <DiffViewer
-              diff={fileDiff}
-              wrap={wrap}
-              onToggleWrap={onToggleWrap}
-              onLoadFull={() => setFullDiff(true)}
-              title={selectedFile ?? "Commit Diff"}
-              emptyText="Select a commit and file to inspect its diff."
-              defaultSplit={true}
-            />
+            {diffError ? (
+              <div className="flex h-full items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-300">
+                {diffError}
+              </div>
+            ) : (
+              <DiffViewer
+                diff={fileDiff}
+                wrap={wrap}
+                onToggleWrap={onToggleWrap}
+                onLoadFull={() => setFullDiff(true)}
+                title={selectedFile ?? "Commit Diff"}
+                emptyText="Select a commit and file to inspect its diff."
+                defaultSplit={true}
+              />
+            )}
           </div>
         </div>
       </div>

@@ -68,6 +68,7 @@ export const PrsPane: React.FC<Props> = ({
         body: prBody,
         base: prBase.trim(),
         draft: prDraft,
+        account: account ?? null,
       });
       notify(url ? `Created PR: ${url}` : "PR created!");
       setShowCreate(false);

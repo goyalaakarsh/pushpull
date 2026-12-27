@@ -4,6 +4,7 @@ import type { ConfirmState, LocalRepo } from "../types";
 
 interface Props {
   repo: LocalRepo;
+  account?: string | null;
   localBranches: string[];
   remoteBranches: string[];
   stashes: string[];
@@ -15,6 +16,7 @@ interface Props {
 
 export const BranchesPane: React.FC<Props> = ({
   repo,
+  account,
   localBranches,
   remoteBranches,
   stashes,
@@ -395,6 +397,7 @@ export const BranchesPane: React.FC<Props> = ({
                           const msg = await invoke<string>("push_tag", {
                             path: repo.path,
                             name: t,
+                            account: account ?? null,
                           });
                           notify(msg || `Pushed ${t}`);
                         } catch (err) {
@@ -456,15 +459,89 @@ export const BranchesPane: React.FC<Props> = ({
             </button>
           </div>
           {showReflog && (
-            <div className="mt-2 flex max-h-40 flex-col gap-1 overflow-y-auto">
-              {reflog.map((line, i) => (
-                <div
-                  key={`${line}-${i}`}
-                  className="rounded bg-zinc-950 px-2.5 py-1 font-mono text-[10.5px] text-zinc-400"
-                >
-                  {line}
-                </div>
-              ))}
+            <div className="mt-2 flex max-h-52 flex-col gap-1 overflow-y-auto">
+              {reflog.map((line, i) => {
+                const sha = line.trim().split(/\s+/)[0] || "";
+                return (
+                  <div
+                    key={`${line}-${i}`}
+                    className="flex items-center justify-between gap-2 rounded bg-zinc-950 px-2.5 py-1.5 font-mono text-[10.5px] text-zinc-400"
+                  >
+                    <span className="min-w-0 flex-1 truncate" title={line}>
+                      {line}
+                    </span>
+                    {sha && (
+                      <div className="flex shrink-0 items-center gap-1 font-sans text-[10px]">
+                        <button
+                          onClick={() => {
+                            navigator.clipboard.writeText(sha);
+                            notify(`Copied ${sha}`);
+                          }}
+                          className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-700"
+                          title="Copy SHA"
+                        >
+                          Copy
+                        </button>
+                        <button
+                          onClick={() =>
+                            askConfirm({
+                              title: `Soft reset HEAD to ${sha}?`,
+                              description:
+                                "Moves HEAD to this reflog entry while keeping your working tree and staged changes.",
+                              confirmLabel: "Soft Reset",
+                              onConfirm: async () => {
+                                try {
+                                  const msg = await invoke<string>("reset_to_ref", {
+                                    path: repo.path,
+                                    target: sha,
+                                    mode: "soft",
+                                  });
+                                  notify(msg);
+                                  await onRefresh();
+                                } catch (err) {
+                                  notify(String(err));
+                                }
+                              },
+                            })
+                          }
+                          className="rounded bg-zinc-800 px-1.5 py-0.5 text-sky-300 hover:bg-zinc-700"
+                          title="git reset --soft"
+                        >
+                          Soft
+                        </button>
+                        <button
+                          onClick={() =>
+                            askConfirm({
+                              title: `Hard reset HEAD to ${sha}?`,
+                              description:
+                                "Moves HEAD to this entry and DISCARDS all uncommitted changes.",
+                              confirmLabel: "Hard Reset",
+                              danger: true,
+                              onConfirm: async () => {
+                                try {
+                                  const msg = await invoke<string>("reset_to_ref", {
+                                    path: repo.path,
+                                    target: sha,
+                                    mode: "hard",
+                                  });
+                                  notify(msg);
+                                  await onRefresh();
+                                } catch (err) {
+                                  notify(String(err));
+                                }
+                              },
+                            })
+                          }
+                          className="rounded border border-rose-900 px-1.5 py-0.5 text-rose-300 hover:bg-rose-950"
+                          title="git reset --hard"
+                        >
+                          Hard
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

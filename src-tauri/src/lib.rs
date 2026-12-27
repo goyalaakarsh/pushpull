@@ -360,8 +360,19 @@ async fn delete_tag(path: String, name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn push_tag(path: String, name: String) -> Result<String, String> {
-    bg_res(move || git_ops::run_git_checked(&path, &["push", "origin", name.trim()])).await
+async fn push_tag(
+    path: String,
+    name: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || {
+        git_ops::run_git_for_account(
+            &path,
+            &["push", "origin", name.trim()],
+            account.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -371,6 +382,7 @@ async fn create_pr(
     body: String,
     base: String,
     draft: bool,
+    account: Option<String>,
 ) -> Result<String, String> {
     bg_res(move || {
         let mut args = vec!["pr", "create", "--title", &title, "--body", &body];
@@ -382,7 +394,7 @@ async fn create_pr(
         if draft {
             args.push("--draft");
         }
-        let out = git_ops::silent_cmd("gh")
+        let out = git_ops::silent_gh_for(account.as_deref())
             .current_dir(&path)
             .args(&args)
             .output()
@@ -393,6 +405,28 @@ async fn create_pr(
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     })
     .await
+}
+
+#[tauri::command]
+async fn reset_to_ref(
+    path: String,
+    target: String,
+    mode: String,
+) -> Result<String, String> {
+    bg_res(move || {
+        let flag = match mode.as_str() {
+            "soft" => "--soft",
+            "hard" => "--hard",
+            _ => "--mixed",
+        };
+        git_ops::run_git_checked(&path, &["reset", flag, target.trim()])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cherry_pick(path: String, hash: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["cherry-pick", hash.trim()])).await
 }
 
 #[tauri::command]
@@ -704,6 +738,8 @@ pub fn run() {
             delete_tag,
             push_tag,
             create_pr,
+            reset_to_ref,
+            cherry_pick,
             list_reflog,
             merge_branch,
             abort_merge,
