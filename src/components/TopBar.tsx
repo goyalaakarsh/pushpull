@@ -20,6 +20,7 @@ import {
   Upload,
   UserCheck,
 } from "lucide-react";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import type {
   ConfirmState,
   GhAccount,
@@ -57,6 +58,7 @@ interface Props {
   onRefreshAll: () => void;
   onNewRepo: () => void;
   onOpenBulk: () => void;
+  onOpenBranches?: () => void;
   onOpenPrs?: () => void;
   onOpenSettings: () => void;
   repoDropdownOpen: boolean;
@@ -110,6 +112,7 @@ export const TopBar: React.FC<Props> = ({
   onRefreshAll,
   onNewRepo,
   onOpenBulk,
+  onOpenBranches,
   onOpenSettings,
   repoDropdownOpen,
   setRepoDropdownOpen,
@@ -121,6 +124,84 @@ export const TopBar: React.FC<Props> = ({
   const [repoFilter, setRepoFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "dirty" | "ahead" | "behind" | "remote">("all");
   const [branchFilter, setBranchFilter] = useState("");
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+
+  const openRepoMenu = (e: React.MouseEvent, r: LocalRepo, pinned: boolean) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: pinned ? "Unpin repository" : "Pin repository",
+          onClick: () => onTogglePin(r.path),
+        },
+        {
+          label: "Show worktrees & branches",
+          onClick: () => {
+            onSelectLocal(r.path);
+            setRepoDropdownOpen(false);
+            onOpenBranches?.();
+          },
+        },
+        {
+          label: "Repository settings…",
+          onClick: () => {
+            onSelectLocal(r.path);
+            setRepoDropdownOpen(false);
+            onOpenSettings();
+          },
+        },
+        {
+          label: "Copy repo name",
+          onClick: () => {
+            navigator.clipboard.writeText(r.name);
+            notify(`Copied ${r.name}`);
+          },
+        },
+        {
+          label: "Copy repo path",
+          onClick: () => {
+            navigator.clipboard.writeText(r.path);
+            notify(`Copied ${r.path}`);
+          },
+        },
+        { divider: true, label: "" },
+        {
+          label: "View on GitHub",
+          disabled: !r.github_web_url,
+          onClick: () => {
+            if (r.github_web_url) {
+              invoke("open_external", { target: r.github_web_url, kind: "browser" });
+            }
+          },
+        },
+        {
+          label: "Open in Terminal",
+          onClick: () => invoke("open_external", { target: r.path, kind: "terminal" }),
+        },
+        {
+          label: "Show in Explorer",
+          onClick: () => invoke("open_external", { target: r.path, kind: "explorer" }),
+        },
+        {
+          label: "Open in VS Code",
+          onClick: () => invoke("open_external", { target: r.path, kind: "vscode" }),
+        },
+        ...(pinned
+          ? [
+              { divider: true, label: "" },
+              {
+                label: "Remove from Pinned",
+                danger: true,
+                onClick: () => onTogglePin(r.path),
+              },
+            ]
+          : []),
+      ],
+    });
+  };
   const [newBranchName, setNewBranchName] = useState("");
   const repoInputRef = useRef<HTMLInputElement | null>(null);
   const branchInputRef = useRef<HTMLInputElement | null>(null);
@@ -422,6 +503,7 @@ export const TopBar: React.FC<Props> = ({
                         active={selectedLocal?.path === r.path && !selectedRemote}
                         pinned
                         onTogglePin={() => onTogglePin(r.path)}
+                        onContextMenu={(e) => openRepoMenu(e, r, true)}
                         onClick={() => {
                           onSelectLocal(r.path);
                           setRepoDropdownOpen(false);
@@ -443,6 +525,7 @@ export const TopBar: React.FC<Props> = ({
                         active={selectedLocal?.path === r.path && !selectedRemote}
                         pinned={false}
                         onTogglePin={() => onTogglePin(r.path)}
+                        onContextMenu={(e) => openRepoMenu(e, r, false)}
                         onClick={() => {
                           onSelectLocal(r.path);
                           setRepoDropdownOpen(false);
@@ -859,6 +942,7 @@ export const TopBar: React.FC<Props> = ({
           <Settings size={13} />
         </button>
       </div>
+      <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
     </header>
   );
 };
@@ -868,8 +952,9 @@ const RepoRow: React.FC<{
   active: boolean;
   pinned: boolean;
   onTogglePin: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
   onClick: () => void;
-}> = ({ repo, active, pinned, onTogglePin, onClick }) => {
+}> = ({ repo, active, pinned, onTogglePin, onContextMenu, onClick }) => {
   const hasConflict = (repo.conflict_count ?? 0) > 0;
   const dot = hasConflict
     ? "bg-rose-500"
@@ -884,6 +969,7 @@ const RepoRow: React.FC<{
   return (
     <div
       onClick={onClick}
+      onContextMenu={onContextMenu}
       className={`group mb-0.5 flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
         active ? "bg-sky-600/20 text-white" : "hover:bg-zinc-800/70"
       }`}

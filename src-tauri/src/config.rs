@@ -115,3 +115,35 @@ impl CachedSnapshot {
         }
     }
 }
+
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WindowState {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl WindowState {
+    pub fn load() -> Self {
+        let Some(dir) = app_dir() else {
+            return Self::default();
+        };
+        let Ok(raw) = fs::read_to_string(dir.join("window.json")) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Some(dir) = app_dir() {
+            let _ = fs::create_dir_all(&dir);
+            if let Ok(json) = serde_json::to_string(self) {
+                let _ = write_atomic(&dir.join("window.json"), &json);
+            }
+        }
+    }
+}

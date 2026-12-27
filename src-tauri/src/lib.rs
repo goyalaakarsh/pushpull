@@ -1,7 +1,7 @@
 mod config;
 mod git_ops;
 
-use config::{AppConfig, CachedSnapshot};
+use config::{AppConfig, CachedSnapshot, WindowState};
 use git_ops::{
     BulkResult, CommitDetail, ConflictFileData, DiffResult, GhAccount, GlobalIdentity,
     ImageDiffData, LocalRepo, PullRequestItem, RebasePlanEntry, RemoteRepo, RepoDetail,
@@ -143,8 +143,33 @@ where
         .map_err(|e| format!("worker error: {e}"))?
 }
 
+fn save_window_state(win: &tauri::WebviewWindow) {
+    let maximized = win.is_maximized().unwrap_or(false);
+    let mut state = WindowState::load();
+    state.maximized = maximized;
+    if !maximized && !win.is_minimized().unwrap_or(false) {
+        if let Ok(size) = win.inner_size() {
+            if size.width >= 600 && size.height >= 400 {
+                state.width = Some(size.width);
+                state.height = Some(size.height);
+            }
+        }
+        if let Ok(pos) = win.outer_position() {
+            if pos.x > -10000 && pos.y > -10000 {
+                state.x = Some(pos.x);
+                state.y = Some(pos.y);
+            }
+        }
+    }
+    state.save();
+}
+
 #[tauri::command]
 fn show_main_window(window: tauri::WebviewWindow) {
+    let ws = WindowState::load();
+    if ws.maximized {
+        let _ = window.maximize();
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }
@@ -943,12 +968,39 @@ pub fn run() {
         .manage(WatcherState::default())
         .setup(|app| {
             use tauri::Manager;
+            // Restore persisted window geometry & maximized state before first reveal
+            if let Some(win) = app.get_webview_window("main") {
+                let ws = WindowState::load();
+                if let (Some(w), Some(h)) = (ws.width, ws.height) {
+                    if w >= 800 && h >= 500 {
+                        let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+                    }
+                }
+                if let (Some(x), Some(y)) = (ws.x, ws.y) {
+                    if x > -4000 && y > -4000 && x < 10000 && y < 10000 {
+                        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+                    }
+                }
+                let win_for_evt = win.clone();
+                win.on_window_event(move |event| {
+                    if matches!(
+                        event,
+                        tauri::WindowEvent::CloseRequested { .. }
+                            | tauri::WindowEvent::Destroyed
+                    ) {
+                        save_window_state(&win_for_evt);
+                    }
+                });
+            }
             // Safety fallback: guarantee the window becomes visible within 900ms even if JS fails.
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(900));
                 if let Some(win) = handle.get_webview_window("main") {
                     if !win.is_visible().unwrap_or(true) {
+                        if WindowState::load().maximized {
+                            let _ = win.maximize();
+                        }
                         let _ = win.show();
                     }
                 }

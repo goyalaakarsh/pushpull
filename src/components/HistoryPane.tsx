@@ -33,6 +33,11 @@ const LANE_COLORS = [
   "#84cc16", // lime
 ];
 
+// Immutable commit caches (commits never change once created -> 0ms instant switching!)
+const commitDetailCache = new Map<string, CommitDetail>();
+const commitFileDiffCache = new Map<string, DiffResult>();
+const graphCache = new Map<string, CommitItem[]>();
+
 interface GraphRow {
   commit: CommitItem;
   lane: number;
@@ -105,7 +110,20 @@ export const HistoryPane: React.FC<Props> = ({
   notify,
   askConfirm,
 }) => {
-  const [allRefs, setAllRefs] = useState(true);
+  const [allRefs, setAllRefs] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("pp_history_all_refs") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("pp_history_all_refs", allRefs ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [allRefs]);
   const [graphCommits, setGraphCommits] = useState<CommitItem[]>(commits);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -132,12 +150,15 @@ export const HistoryPane: React.FC<Props> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Load graph commits (`--all` toggle!) — reuse repo_detail commits instantly when on HEAD!
+  // Load graph commits (`--all` toggle!) — instant cache hit + reuse repo_detail commits on HEAD!
   useEffect(() => {
     if (!allRefs && commits.length > 0) {
       setGraphCommits(commits);
       return;
     }
+    const gKey = `${repoPath}::${allRefs ? 1 : 0}`;
+    const cachedGraph = graphCache.get(gKey);
+    if (cachedGraph) setGraphCommits(cachedGraph);
     let cancelled = false;
     invoke<CommitItem[]>("list_commits_graph", {
       path: repoPath,
@@ -145,10 +166,12 @@ export const HistoryPane: React.FC<Props> = ({
       limit: 120,
     })
       .then((list) => {
-        if (!cancelled) setGraphCommits(list);
+        if (cancelled) return;
+        graphCache.set(gKey, list);
+        setGraphCommits(list);
       })
       .catch(() => {
-        if (!cancelled) setGraphCommits(commits);
+        if (!cancelled && !cachedGraph) setGraphCommits(commits);
       });
     return () => {
       cancelled = true;
@@ -195,14 +218,23 @@ export const HistoryPane: React.FC<Props> = ({
       setFileDiff(null);
       return;
     }
-    let cancelled = false;
     setFullDiff(false);
+    const dKey = `${repoPath}::${selectedCommit.hash}`;
+    const cachedDetail = commitDetailCache.get(dKey);
+    if (cachedDetail) {
+      setDetailError(null);
+      setDetail(cachedDetail);
+      setSelectedFile(cachedDetail.files[0]?.path ?? null);
+      return;
+    }
+    let cancelled = false;
     invoke<CommitDetail>("commit_detail", {
       path: repoPath,
       hash: selectedCommit.hash,
     })
       .then((d) => {
         if (cancelled) return;
+        commitDetailCache.set(dKey, d);
         setDetailError(null);
         setDetail(d);
         setSelectedFile(d.files[0]?.path ?? null);
@@ -224,6 +256,13 @@ export const HistoryPane: React.FC<Props> = ({
       setFileDiff(null);
       return;
     }
+    const fKey = `${repoPath}::${selectedCommit.hash}::${selectedFile}::${fullDiff ? 1 : 0}`;
+    const cachedDiff = commitFileDiffCache.get(fKey);
+    if (cachedDiff) {
+      setDiffError(null);
+      setFileDiff(cachedDiff);
+      return;
+    }
     let cancelled = false;
     invoke<DiffResult>("commit_file_diff", {
       path: repoPath,
@@ -233,6 +272,7 @@ export const HistoryPane: React.FC<Props> = ({
     })
       .then((d) => {
         if (!cancelled) {
+          commitFileDiffCache.set(fKey, d);
           setDiffError(null);
           setFileDiff(d);
         }
@@ -677,6 +717,7 @@ export const HistoryPane: React.FC<Props> = ({
                 title={selectedFile ?? "Commit Diff"}
                 emptyText="Select a commit and file to inspect its diff."
                 defaultSplit={true}
+                persistKey="pp_diff_split_history"
               />
             )}
           </div>

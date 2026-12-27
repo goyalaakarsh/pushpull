@@ -41,7 +41,16 @@ export default function App() {
     account_emails: {},
     account_names: {},
     repo_accounts: {},
-    diff_wrap: true,
+    diff_wrap: (() => {
+      try {
+        const s = localStorage.getItem("pp_diff_wrap");
+        if (s === "0") return false;
+        if (s === "1") return true;
+      } catch {
+        /* ignore */
+      }
+      return true;
+    })(),
     last_selected_path: null,
   });
   const [globalId, setGlobalId] = useState<GlobalIdentity>({ name: "", email: "" });
@@ -65,6 +74,8 @@ export default function App() {
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedLocalPath;
   const detailCacheRef = useRef<Map<string, RepoDetail>>(new Map());
+  const fileDiffCacheRef = useRef<Map<string, DiffResult>>(new Map());
+  const prsCacheRef = useRef<Map<string, PullRequestItem[]>>(new Map());
   const localReposRef = useRef<LocalRepo[]>([]);
   localReposRef.current = localRepos;
   const remoteRef = useRef<Record<string, RemoteRepo[]>>({});
@@ -77,7 +88,24 @@ export default function App() {
   lastFetchedRef.current = lastFetchedMap;
 
   // Workspace view state
-  const [view, setView] = useState<ActiveView>("changes");
+  const [view, setView] = useState<ActiveView>(() => {
+    try {
+      const saved = localStorage.getItem("pp_active_view");
+      if (saved === "changes" || saved === "history" || saved === "branches" || saved === "prs") {
+        return saved;
+      }
+    } catch {
+      /* ignore */
+    }
+    return "changes";
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("pp_active_view", view);
+    } catch {
+      /* ignore */
+    }
+  }, [view]);
   const [detail, setDetail] = useState<RepoDetail | null>(null);
   const [selectedFile, setSelectedFile] = useState<StatusFile | null>(null);
   const [diffMode, setDiffMode] = useState<"staged" | "working">("working");
@@ -131,6 +159,11 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const persistConfig = useCallback((next: AppConfig) => {
     setCfg(next);
+    try {
+      localStorage.setItem("pp_diff_wrap", next.diff_wrap ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       invoke("save_config", { cfg: next }).catch(() => {});
@@ -509,6 +542,11 @@ export default function App() {
           conflict_count: d.files.filter((f) => f.conflicted).length,
         };
         detailCacheRef.current.set(path, d);
+        // Clear cached working diffs for this repo so real-time edits never show stale lines
+        const prefix = `${path}::`;
+        for (const key of fileDiffCacheRef.current.keys()) {
+          if (key.startsWith(prefix)) fileDiffCacheRef.current.delete(key);
+        }
         setLocalRepos((prev) => prev.map((r) => (r.path === path ? syncedRepo : r)));
         if (selectedPathRef.current === path) {
           setDetail(d);
@@ -580,21 +618,29 @@ export default function App() {
     };
   }, [selectedLocalPath]);
 
-  // Load PRs
+  // Load PRs with instant SWR cache
   useEffect(() => {
     if (view !== "prs" || !selectedLocalPath || !selectedLocal?.remote_url) return;
     let cancelled = false;
-    setLoadingPrs(true);
+    const cachedPrs = prsCacheRef.current.get(selectedLocalPath);
+    if (cachedPrs) {
+      setPrs(cachedPrs);
+      setLoadingPrs(false);
+    } else {
+      setLoadingPrs(true);
+    }
     setPrError(null);
     invoke<PullRequestItem[]>("list_prs", {
       path: selectedLocalPath,
       account: resolveAccountForRepo(selectedLocal),
     })
       .then((list) => {
-        if (!cancelled) setPrs(list);
+        if (cancelled) return;
+        prsCacheRef.current.set(selectedLocalPath, list);
+        setPrs(list);
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !cachedPrs) {
           setPrs([]);
           setPrError(String(err));
         }
@@ -638,25 +684,33 @@ export default function App() {
     };
   }, [selectedLocalPath, selectedPr, prDiffFull, notify]);
 
-  // Load file diff
+  // Load file diff with instant SWR cache (0ms file switching!)
   useEffect(() => {
     if (!selectedLocalPath || !selectedFile) {
       setFileDiff(null);
       return;
     }
+    const staged = !selectedFile.untracked && diffMode === "staged";
+    const cacheKey = `${selectedLocalPath}::${selectedFile.path}::${staged ? 1 : 0}::${fileDiffFull ? 1 : 0}`;
+    const cached = fileDiffCacheRef.current.get(cacheKey);
+    if (cached) {
+      setFileDiff(cached);
+    }
     let cancelled = false;
     invoke<DiffResult>("file_diff", {
       path: selectedLocalPath,
       filePath: selectedFile.path,
-      staged: !selectedFile.untracked && diffMode === "staged",
+      staged,
       untracked: selectedFile.untracked,
       full: fileDiffFull,
     })
       .then((d) => {
-        if (!cancelled) setFileDiff(d);
+        if (cancelled) return;
+        fileDiffCacheRef.current.set(cacheKey, d);
+        setFileDiff(d);
       })
       .catch(() => {
-        if (!cancelled) setFileDiff(null);
+        if (!cancelled && !cached) setFileDiff(null);
       });
     return () => {
       cancelled = true;
@@ -895,6 +949,7 @@ export default function App() {
         }}
         onNewRepo={() => setShowCreateModal(true)}
         onOpenBulk={() => setShowBulk(true)}
+        onOpenBranches={() => setView("branches")}
         onOpenPrs={() => setView((v) => (v === "prs" ? "changes" : "prs"))}
         onOpenSettings={() => setShowSettings(true)}
         repoDropdownOpen={repoDropdownOpen}

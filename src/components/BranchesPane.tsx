@@ -27,6 +27,13 @@ interface Props {
   askConfirm: (c: ConfirmState) => void;
 }
 
+interface BranchesCacheEntry {
+  tags: string[];
+  worktrees: WorktreeItem[];
+  submodules: SubmoduleItem[];
+}
+const branchesCache = new Map<string, BranchesCacheEntry>();
+
 export const BranchesPane: React.FC<Props> = ({
   repo,
   account,
@@ -57,20 +64,38 @@ export const BranchesPane: React.FC<Props> = ({
 
   const loadTags = () => {
     invoke<string[]>("list_tags", { path: repo.path })
-      .then(setTags)
+      .then((list) => {
+        setTags(list);
+        const cur = branchesCache.get(repo.path) ?? { tags: [], worktrees: [], submodules: [] };
+        branchesCache.set(repo.path, { ...cur, tags: list });
+      })
       .catch(() => setTags([]));
   };
 
   const loadExtras = () => {
     invoke<WorktreeItem[]>("list_worktrees", { path: repo.path })
-      .then(setWorktrees)
+      .then((list) => {
+        setWorktrees(list);
+        const cur = branchesCache.get(repo.path) ?? { tags: [], worktrees: [], submodules: [] };
+        branchesCache.set(repo.path, { ...cur, worktrees: list });
+      })
       .catch(() => setWorktrees([]));
     invoke<SubmoduleItem[]>("list_submodules", { path: repo.path })
-      .then(setSubmodules)
+      .then((list) => {
+        setSubmodules(list);
+        const cur = branchesCache.get(repo.path) ?? { tags: [], worktrees: [], submodules: [] };
+        branchesCache.set(repo.path, { ...cur, submodules: list });
+      })
       .catch(() => setSubmodules([]));
   };
 
   useEffect(() => {
+    const cached = branchesCache.get(repo.path);
+    if (cached) {
+      setTags(cached.tags);
+      setWorktrees(cached.worktrees);
+      setSubmodules(cached.submodules);
+    }
     loadTags();
     loadExtras();
     setShowReflog(false);

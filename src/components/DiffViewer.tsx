@@ -11,6 +11,7 @@ interface Props {
   headerExtra?: React.ReactNode;
   emptyText?: string;
   defaultSplit?: boolean;
+  persistKey?: string;
   hunkMode?: "working" | "staged";
   onApplyHunk?: (patch: string, reverse: boolean) => void;
 }
@@ -170,13 +171,32 @@ export const DiffViewer: React.FC<Props> = ({
   headerExtra,
   emptyText = "No diff output to display.",
   defaultSplit = false,
+  persistKey = "pp_diff_split",
   hunkMode,
   onApplyHunk,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
-  const [split, setSplit] = useState(defaultSplit);
+  const [split, setSplit] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(persistKey);
+      if (saved === "1") return true;
+      if (saved === "0") return false;
+    } catch {
+      /* ignore */
+    }
+    return defaultSplit;
+  });
+
+  const setSplitPersist = (next: boolean) => {
+    setSplit(next);
+    try {
+      localStorage.setItem(persistKey, next ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -289,7 +309,7 @@ export const DiffViewer: React.FC<Props> = ({
           {headerExtra}
           <div className="flex overflow-hidden rounded border border-zinc-700 text-[10px]">
             <button
-              onClick={() => setSplit(false)}
+              onClick={() => setSplitPersist(false)}
               className={`flex items-center gap-1 px-2 py-0.5 ${
                 !split ? "bg-sky-600 text-white" : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
               }`}
@@ -298,7 +318,7 @@ export const DiffViewer: React.FC<Props> = ({
               <Rows3 size={10} /> Unified
             </button>
             <button
-              onClick={() => setSplit(true)}
+              onClick={() => setSplitPersist(true)}
               className={`flex items-center gap-1 px-2 py-0.5 ${
                 split ? "bg-sky-600 text-white" : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
               }`}
