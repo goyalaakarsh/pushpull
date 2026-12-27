@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Download, ExternalLink, X } from "lucide-react";
 import { BranchesPane } from "./components/BranchesPane";
 import { BulkModal } from "./components/BulkModal";
@@ -331,26 +332,35 @@ export default function App() {
           }
         }
 
-        // Defer ALL subprocess work off the initial paint path so window opens butter-smooth!
+        // Reveal the native window only after React has committed the hydrated dark frame!
+        requestAnimationFrame(() => {
+          invoke("show_main_window").catch(() => {});
+        });
+
+        // Defer ALL subprocess work off the initial paint path and run identity, accounts,
+        // fast known-repo refresh, and full-drive discovery IN PARALLEL!
         bgTimer = window.setTimeout(async () => {
           if (cancelled) return;
+          if (cached.local_repos.length > 0) {
+            refreshKnownReposRef.current(true, cached.local_repos.map((r) => r.path));
+          }
           invoke<GlobalIdentity>("get_global_identity")
             .then((gid) => {
               if (!cancelled) setGlobalId(gid);
             })
             .catch(() => {});
 
-          try {
-            const freshAccts = await invoke<GhAccount[]>("list_accounts");
-            if (cancelled) return;
+          const acctsPromise = invoke<GhAccount[]>("list_accounts").catch(() => [] as GhAccount[]);
+          const localsPromise = syncLocalOnly(loadedCfg);
+          const [freshAccts, freshLocals] = await Promise.all([acctsPromise, localsPromise]);
+          if (cancelled) return;
+          if (freshAccts.length > 0) {
             setAccounts(freshAccts);
-            const freshLocals = await syncLocalOnly(loadedCfg, freshAccts);
-            if (!cancelled) syncRemoteRepos(freshAccts, freshLocals);
-          } catch {
-            if (!cancelled) syncLocalOnly(loadedCfg);
+            syncRemoteRepos(freshAccts, freshLocals);
           }
-        }, 180);
+        }, 60);
       } catch (err) {
+        invoke("show_main_window").catch(() => {});
         notify(`Startup error: ${String(err)}`);
       }
     })();
@@ -361,10 +371,86 @@ export default function App() {
     };
   }, [syncLocalOnly, syncRemoteRepos, notify]);
 
+  // Fast zero-WalkDir batch refresh for already-known repos (keeps dropdown badges real-time!)
+  const lastBatchAtRef = useRef<number>(0);
+  const refreshKnownRepos = useCallback(async (force = false, overridePaths?: string[]) => {
+    const paths = overridePaths ?? localReposRef.current.map((r) => r.path);
+    if (paths.length === 0) return;
+    const now = Date.now();
+    if (!force && now - lastBatchAtRef.current < 1000) return;
+    lastBatchAtRef.current = now;
+    try {
+      const fresh = await invoke<LocalRepo[]>("refresh_repos_batch", { paths });
+      if (fresh.length === 0) return;
+      setLocalRepos((prev) => {
+        const freshMap = new Map(fresh.map((r) => [normalizePath(r.path), r]));
+        const merged = prev.map((r) => freshMap.get(normalizePath(r.path)) ?? r);
+        merged.sort((a, b) => {
+          const tsDiff = (b.last_commit_ts ?? 0) - (a.last_commit_ts ?? 0);
+          if (tsDiff !== 0) return tsDiff;
+          if (a.days_since_commit !== b.days_since_commit) {
+            return a.days_since_commit - b.days_since_commit;
+          }
+          return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+        });
+        return merged;
+      });
+    } catch {
+      /* ignore transient batch error */
+    }
+  }, []);
+  const refreshKnownReposRef = useRef(refreshKnownRepos);
+  refreshKnownReposRef.current = refreshKnownRepos;
+
+  // Refresh all known repo badges immediately when opening the repo dropdown
+  useEffect(() => {
+    if (repoDropdownOpen) {
+      refreshKnownRepos(false);
+    }
+  }, [repoDropdownOpen, refreshKnownRepos]);
+
+  // Refresh active repo + all known repo badges whenever the window regains focus
+  useEffect(() => {
+    const onFocus = () => {
+      if (selectedPathRef.current) {
+        refreshOneRef.current(selectedPathRef.current);
+      }
+      refreshKnownRepos(false);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshKnownRepos]);
+
   const selectedLocal = useMemo(
     () => localRepos.find((r) => r.path === selectedLocalPath) ?? null,
     [localRepos, selectedLocalPath]
   );
+
+  // Native file watcher: zero-F5 auto-refresh whenever files or .git change on disk!
+  useEffect(() => {
+    if (!selectedLocalPath) return;
+    invoke("watch_repo", { path: selectedLocalPath }).catch(() => {});
+  }, [selectedLocalPath]);
+
+  const refreshOneRef = useRef<(path: string) => Promise<void>>(async () => {});
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listen<string>("repo-fs-changed", (ev) => {
+      const changed = ev.payload;
+      if (
+        changed &&
+        selectedPathRef.current &&
+        normalizePath(changed) === normalizePath(selectedPathRef.current)
+      ) {
+        refreshOneRef.current(selectedPathRef.current);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   // Global GitHub Desktop keyboard shortcuts
   useEffect(() => {
@@ -415,8 +501,15 @@ export default function App() {
           invoke<LocalRepo>("refresh_single_repo", { path }),
           invoke<RepoDetail>("repo_detail", { path }),
         ]);
+        // Keep sidebar/dropdown badges 100% synchronized with ChangesPane file count on the same frame
+        const syncedRepo: LocalRepo = {
+          ...updated,
+          dirty_count: d.files.length,
+          staged_count: d.files.filter((f) => f.staged).length,
+          conflict_count: d.files.filter((f) => f.conflicted).length,
+        };
         detailCacheRef.current.set(path, d);
-        setLocalRepos((prev) => prev.map((r) => (r.path === path ? updated : r)));
+        setLocalRepos((prev) => prev.map((r) => (r.path === path ? syncedRepo : r)));
         if (selectedPathRef.current === path) {
           setDetail(d);
           setSelectedFile((prev) => {
@@ -433,6 +526,7 @@ export default function App() {
     },
     [persistCacheSnapshot]
   );
+  refreshOneRef.current = refreshOne;
 
   // Instant cache-hit repo switching + background refresh
   useEffect(() => {

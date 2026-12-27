@@ -8,9 +8,14 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { ConflictResolverModal } from "./ConflictResolverModal";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { DiffViewer } from "./DiffViewer";
 import { FileBlameModal } from "./FileBlameModal";
+import { ImageDiffView } from "./ImageDiffView";
+
+const isImageFile = (path?: string | null) =>
+  Boolean(path && /\.(png|jpe?g|webp|gif|bmp|ico|svg)$/i.test(path));
 import type { ConfirmState, DiffResult, LocalRepo, StatusFile } from "../types";
 
 interface Props {
@@ -84,6 +89,7 @@ export const ChangesPane: React.FC<Props> = ({
   const [fileFilter, setFileFilter] = useState("");
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [blameFile, setBlameFile] = useState<string | null>(null);
+  const [resolveFile, setResolveFile] = useState<string | null>(null);
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
@@ -253,6 +259,13 @@ export const ChangesPane: React.FC<Props> = ({
 
         {f.conflicted ? (
           <div className="flex shrink-0 gap-1" onClick={(e) => e.stopPropagation()}>
+            <button
+              onClick={() => setResolveFile(f.path)}
+              className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+              title="Open 3-pane visual conflict resolver"
+            >
+              Resolve
+            </button>
             <button
               onClick={() =>
                 safeInvoke(
@@ -625,6 +638,13 @@ export const ChangesPane: React.FC<Props> = ({
             </div>
           ) : (
             <div className="h-full min-h-0 min-w-0 p-2">
+              {selectedFile && isImageFile(selectedFile.path) ? (
+                <ImageDiffView
+                  repoPath={repo.path}
+                  filePath={selectedFile.path}
+                  staged={diffMode === "staged"}
+                />
+              ) : (
               <DiffViewer
                 diff={diff}
                 wrap={wrap}
@@ -685,6 +705,7 @@ export const ChangesPane: React.FC<Props> = ({
                   </div>
                 }
               />
+              )}
             </div>
           )}
         </div>
@@ -696,6 +717,15 @@ export const ChangesPane: React.FC<Props> = ({
         repoPath={repo.path}
         filePath={blameFile}
       />
+      {resolveFile && (
+        <ConflictResolverModal
+          repoPath={repo.path}
+          filePath={resolveFile}
+          onClose={() => setResolveFile(null)}
+          onResolved={onRefresh}
+          notify={notify}
+        />
+      )}
     </div>
   );
 };

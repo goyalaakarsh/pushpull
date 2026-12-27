@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Columns2, FileCode2, Rows3, WrapText } from "lucide-react";
 import type { DiffResult } from "../types";
 
@@ -96,6 +96,71 @@ function parseSplitRows(lines: string[]): SplitRow[] {
 const ROW_HEIGHT = 20;
 const OVERSCAN = 30;
 
+// Ultra-fast zero-dependency syntax tokenizer (keywords, strings, comments, numbers)
+const SYNTAX_RE =
+  /(\/\/.*$|#.*$|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:import|export|from|const|let|var|function|return|if|else|for|while|match|fn|pub|struct|enum|impl|async|await|try|catch|class|interface|type|def|True|False|true|false|null|None|undefined|self|mut|use|mod|where)\b|\b\d+(?:\.\d+)?\b)/g;
+
+function highlightLine(text: string): React.ReactNode {
+  if (!text || text.length > 400) return text;
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  SYNTAX_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = SYNTAX_RE.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const tok = m[0];
+    let cls = "text-sky-300"; // keyword
+    if (tok.startsWith("//") || tok.startsWith("/*") || tok.startsWith("#")) {
+      cls = "text-zinc-500 italic";
+    } else if (tok[0] === '"' || tok[0] === "'" || tok[0] === "`") {
+      cls = "text-amber-300/90";
+    } else if (/^\d/.test(tok)) {
+      cls = "text-purple-300";
+    }
+    parts.push(
+      <span key={k++} className={cls}>
+        {tok}
+      </span>
+    );
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts.length > 0 ? parts : text;
+}
+
+// Fast prefix/suffix word-level diff for paired del/add lines in Split mode
+function renderWordPair(
+  a: string,
+  b: string,
+  side: "del" | "add"
+): React.ReactNode {
+  const minLen = Math.min(a.length, b.length);
+  let pre = 0;
+  while (pre < minLen && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < minLen - pre &&
+    a[a.length - 1 - suf] === b[b.length - 1 - suf]
+  ) {
+    suf++;
+  }
+  const src = side === "del" ? a : b;
+  const midEnd = src.length - suf;
+  if (pre === 0 && suf === 0) return src || " ";
+  const hiCls =
+    side === "del"
+      ? "rounded-[2px] bg-rose-500/35 text-rose-100"
+      : "rounded-[2px] bg-emerald-500/35 text-emerald-100";
+  return (
+    <>
+      {src.slice(0, pre)}
+      {midEnd > pre && <mark className={hiCls}>{src.slice(pre, midEnd)}</mark>}
+      {src.slice(midEnd)}
+    </>
+  );
+}
+
 export const DiffViewer: React.FC<Props> = ({
   diff,
   wrap,
@@ -110,7 +175,21 @@ export const DiffViewer: React.FC<Props> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
   const [split, setSplit] = useState(defaultSplit);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setViewportHeight(el.clientHeight || 600);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.height > 0) setViewportHeight(entry.contentRect.height);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [diff, split, wrap]);
 
   const lines = useMemo(() => {
     if (!diff || !diff.text) return [];
@@ -118,7 +197,7 @@ export const DiffViewer: React.FC<Props> = ({
   }, [diff]);
 
   // Extract file header lines (`diff --git ...`, `--- ...`, `+++ ...`) so any hunk can be applied standalone
-  const buildHunkPatch = (hunkStartIdx: number): string => {
+  const fileHeader = useMemo(() => {
     const header: string[] = [];
     for (const l of lines) {
       if (l.startsWith("@@")) break;
@@ -133,21 +212,29 @@ export const DiffViewer: React.FC<Props> = ({
         header.push(l);
       }
     }
-    const body: string[] = [lines[hunkStartIdx]];
-    for (let j = hunkStartIdx + 1; j < lines.length; j++) {
-      if (lines[j].startsWith("@@") || lines[j].startsWith("diff ")) break;
-      body.push(lines[j]);
-    }
-    return [...header, ...body].join("\n") + "\n";
-  };
+    return header;
+  }, [lines]);
+
+  const buildHunkPatch = useCallback(
+    (hunkStartIdx: number): string => {
+      const body: string[] = [lines[hunkStartIdx]];
+      for (let j = hunkStartIdx + 1; j < lines.length; j++) {
+        if (lines[j].startsWith("@@") || lines[j].startsWith("diff ")) break;
+        body.push(lines[j]);
+      }
+      return [...fileHeader, ...body].join("\n") + "\n";
+    },
+    [lines, fileHeader]
+  );
 
   const splitRows = useMemo(() => {
     if (!split) return [];
     return parseSplitRows(lines);
   }, [split, lines]);
 
-  const useVirtual = !split && !wrap && lines.length > 400;
-  const viewportHeight = scrollRef.current?.clientHeight ?? 600;
+  const useVirtual = !split && !wrap && lines.length > 300;
+  const useSplitVirtual = split && !wrap && splitRows.length > 250;
+  const activeVirtual = useVirtual || useSplitVirtual;
   const startIdx = useVirtual
     ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
     : 0;
@@ -157,6 +244,16 @@ export const DiffViewer: React.FC<Props> = ({
   const visibleLines = useMemo(
     () => (useVirtual ? lines.slice(startIdx, endIdx) : lines),
     [lines, useVirtual, startIdx, endIdx]
+  );
+  const splitStart = useSplitVirtual
+    ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
+    : 0;
+  const splitEnd = useSplitVirtual
+    ? Math.min(splitRows.length, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN)
+    : splitRows.length;
+  const visibleSplitRows = useMemo(
+    () => (useSplitVirtual ? splitRows.slice(splitStart, splitEnd) : splitRows),
+    [splitRows, useSplitVirtual, splitStart, splitEnd]
   );
 
   if (!diff || (!diff.text.trim() && !diff.is_binary)) {
@@ -248,17 +345,23 @@ export const DiffViewer: React.FC<Props> = ({
       <div
         ref={scrollRef}
         onScroll={(e) => {
-          if (useVirtual) setScrollTop(e.currentTarget.scrollTop);
+          if (activeVirtual) setScrollTop(e.currentTarget.scrollTop);
         }}
+        style={{ contain: "layout style" }}
         className="min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto font-mono text-[11.5px] leading-5"
       >
         {split ? (
           <div className="min-w-full">
-            {splitRows.map((row, idx) => {
+            {useSplitVirtual && splitStart > 0 && (
+              <div style={{ height: splitStart * ROW_HEIGHT }} />
+            )}
+            {visibleSplitRows.map((row, offset) => {
+              const idx = splitStart + offset;
               if (row.kind === "hunk") {
                 return (
                   <div
                     key={idx}
+                    style={useSplitVirtual ? { height: ROW_HEIGHT } : undefined}
                     className="border-y border-zinc-800/70 bg-zinc-900 px-3 py-0.5 text-[10.5px] font-medium text-sky-300"
                   >
                     {row.text}
@@ -278,7 +381,11 @@ export const DiffViewer: React.FC<Props> = ({
                   ? "bg-zinc-900/35 text-zinc-700"
                   : "text-zinc-300";
               return (
-                <div key={idx} className="grid grid-cols-2 border-b border-zinc-900/40">
+                <div
+                  key={idx}
+                  style={useSplitVirtual ? { height: ROW_HEIGHT } : undefined}
+                  className="grid grid-cols-2 border-b border-zinc-900/40"
+                >
                   <div className={`flex min-w-0 border-r border-zinc-800/80 ${leftCls}`}>
                     <span className="w-10 shrink-0 select-none border-r border-zinc-800/50 px-1.5 text-right text-[10px] text-zinc-600">
                       {row.leftNum ?? ""}
@@ -288,7 +395,14 @@ export const DiffViewer: React.FC<Props> = ({
                         wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                       }`}
                     >
-                      {row.leftText ?? " "}
+                      {row.leftKind === "del" &&
+                      row.rightKind === "add" &&
+                      row.leftText !== undefined &&
+                      row.rightText !== undefined
+                        ? renderWordPair(row.leftText, row.rightText, "del")
+                        : row.leftKind === "ctx" && row.leftText
+                        ? highlightLine(row.leftText)
+                        : row.leftText ?? " "}
                     </span>
                   </div>
                   <div className={`flex min-w-0 ${rightCls}`}>
@@ -300,12 +414,22 @@ export const DiffViewer: React.FC<Props> = ({
                         wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                       }`}
                     >
-                      {row.rightText ?? " "}
+                      {row.leftKind === "del" &&
+                      row.rightKind === "add" &&
+                      row.leftText !== undefined &&
+                      row.rightText !== undefined
+                        ? renderWordPair(row.leftText, row.rightText, "add")
+                        : row.rightKind === "ctx" && row.rightText
+                        ? highlightLine(row.rightText)
+                        : row.rightText ?? " "}
                     </span>
                   </div>
                 </div>
               );
             })}
+            {useSplitVirtual && splitEnd < splitRows.length && (
+              <div style={{ height: (splitRows.length - splitEnd) * ROW_HEIGHT }} />
+            )}
           </div>
         ) : (
           <>
@@ -349,7 +473,13 @@ export const DiffViewer: React.FC<Props> = ({
                       wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                     }`}
                   >
-                    {line || " "}
+                    {line.startsWith("+") ||
+                    line.startsWith("-") ||
+                    line.startsWith("@@") ||
+                    line.startsWith("diff ") ||
+                    line.startsWith("index ")
+                      ? line || " "
+                      : highlightLine(line) || " "}
                   </span>
                   {onApplyHunk && line.startsWith("@@") && hunkMode && (
                     <div className="flex shrink-0 items-center gap-1 pr-2 font-sans text-[9.5px]">

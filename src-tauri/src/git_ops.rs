@@ -196,6 +196,8 @@ pub struct LocalRepo {
     pub last_commit_msg: String,
     pub last_commit_author: String,
     pub days_since_commit: u64,
+    #[serde(default)]
+    pub last_commit_ts: u64,
     pub remote_url: String,
     pub github_web_url: Option<String>,
     pub user_name: String,
@@ -535,80 +537,90 @@ pub fn scan_local_roots(
         }
     }
 
-    for (root, max_depth) in scan_targets {
-        let mut it = WalkDir::new(&root).max_depth(max_depth).into_iter();
-        while let Some(res) = it.next() {
-            let Ok(entry) = res else { continue };
-            let name = entry.file_name().to_string_lossy();
-            // Match BOTH `.git` directories (standard repos) AND `.git` files (worktrees / submodules)
-            if name == ".git" {
-                if let Some(parent) = entry.path().parent() {
-                    let key = normalize_path_key(parent);
-                    if seen.insert(key) {
-                        repo_roots.push(parent.to_path_buf());
+    // Parallelize directory walks across all roots/drives simultaneously!
+    let discovered: Vec<PathBuf> = scan_targets
+        .into_par_iter()
+        .flat_map(|(root, max_depth)| {
+            let mut found = Vec::new();
+            let mut it = WalkDir::new(&root).max_depth(max_depth).into_iter();
+            while let Some(res) = it.next() {
+                let Ok(entry) = res else { continue };
+                let name = entry.file_name().to_string_lossy();
+                // Match BOTH `.git` directories (standard repos) AND `.git` files (worktrees / submodules)
+                if name == ".git" {
+                    if let Some(parent) = entry.path().parent() {
+                        found.push(parent.to_path_buf());
                     }
+                    if entry.file_type().is_dir() {
+                        it.skip_current_dir();
+                    }
+                    continue;
                 }
-                if entry.file_type().is_dir() {
+                if !entry.file_type().is_dir() {
+                    continue;
+                }
+                let name_l = name.to_lowercase();
+                if matches!(
+                    name_l.as_str(),
+                    "node_modules"
+                        | "target"
+                        | "dist"
+                        | "build"
+                        | ".next"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
+                        | "built-apps"
+                        | ".pnpm-store"
+                        | ".cargo"
+                        | ".rustup"
+                        | ".cache"
+                        | "vendor"
+                        | "bin"
+                        | "obj"
+                        | "$recycle.bin"
+                        | "system volume information"
+                        | "windows"
+                        | "program files"
+                        | "program files (x86)"
+                        | "programdata"
+                        | "appdata"
+                        | "onedrive"
+                        | "recovery"
+                        | "perflogs"
+                        | "media"
+                        | "exes"
+                        | "pictures"
+                        | "videos"
+                        | "music"
+                        | "saved games"
+                        | "searches"
+                        | "links"
+                        | "favorites"
+                        | "contacts"
+                        | "3d objects"
+                        | ".gemini"
+                        | ".vscode"
+                        | ".claude"
+                        | ".codex"
+                        | ".local"
+                        | ".m2"
+                        | ".gradle"
+                        | ".nuget"
+                        | ".npm"
+                        | ".pnpm"
+                ) {
                     it.skip_current_dir();
                 }
-                continue;
             }
-            if !entry.file_type().is_dir() {
-                continue;
-            }
-            let name_l = name.to_lowercase();
-            if matches!(
-                name_l.as_str(),
-                "node_modules"
-                    | "target"
-                    | "dist"
-                    | "build"
-                    | ".next"
-                    | ".venv"
-                    | "venv"
-                    | "__pycache__"
-                    | "built-apps"
-                    | ".pnpm-store"
-                    | ".cargo"
-                    | ".rustup"
-                    | ".cache"
-                    | "vendor"
-                    | "bin"
-                    | "obj"
-                    | "$recycle.bin"
-                    | "system volume information"
-                    | "windows"
-                    | "program files"
-                    | "program files (x86)"
-                    | "programdata"
-                    | "appdata"
-                    | "onedrive"
-                    | "recovery"
-                    | "perflogs"
-                    | "media"
-                    | "exes"
-                    | "pictures"
-                    | "videos"
-                    | "music"
-                    | "saved games"
-                    | "searches"
-                    | "links"
-                    | "favorites"
-                    | "contacts"
-                    | "3d objects"
-                    | ".gemini"
-                    | ".vscode"
-                    | ".claude"
-                    | ".codex"
-                    | ".local"
-                    | ".m2"
-                    | ".gradle"
-                    | ".nuget"
-                    | ".npm"
-                    | ".pnpm"
-            ) {
-                it.skip_current_dir();
-            }
+            found
+        })
+        .collect();
+
+    for parent in discovered {
+        let key = normalize_path_key(&parent);
+        if seen.insert(key) {
+            repo_roots.push(parent);
         }
     }
 
@@ -623,15 +635,38 @@ pub fn scan_local_roots(
         .collect();
 
     repos.sort_by(|a, b| {
-        let a_action = a.dirty_count > 0 || a.ahead > 0 || a.behind > 0 || a.conflict_count > 0;
-        let b_action = b.dirty_count > 0 || b.ahead > 0 || b.behind > 0 || b.conflict_count > 0;
-        b_action
-            .cmp(&a_action)
+        b.last_commit_ts
+            .cmp(&a.last_commit_ts)
             .then_with(|| a.days_since_commit.cmp(&b.days_since_commit))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
     Ok(repos)
+}
+
+pub fn refresh_repos_batch(paths: &[String]) -> Vec<LocalRepo> {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut repos: Vec<LocalRepo> = paths
+        .par_iter()
+        .filter_map(|p| {
+            let path = Path::new(p);
+            if path.join(".git").exists() {
+                Some(inspect_local_repo(path, now_secs))
+            } else {
+                None
+            }
+        })
+        .collect();
+    repos.sort_by(|a, b| {
+        b.last_commit_ts
+            .cmp(&a.last_commit_ts)
+            .then_with(|| a.days_since_commit.cmp(&b.days_since_commit))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    repos
 }
 
 pub fn refresh_one_repo(path_str: &str) -> Result<LocalRepo, String> {
@@ -808,11 +843,13 @@ struct GitConfigBasics {
     remote_url: String,
     user_name: String,
     user_email: String,
+    tracked_branches: Vec<String>,
 }
 
 fn parse_git_config_basics(content: &str) -> GitConfigBasics {
     let mut out = GitConfigBasics::default();
     let mut section = String::new();
+    let mut current_branch: Option<String> = None;
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -820,6 +857,10 @@ fn parse_git_config_basics(content: &str) -> GitConfigBasics {
         }
         if line.starts_with('[') && line.ends_with(']') {
             section = line[1..line.len() - 1].trim().to_string();
+            current_branch = section
+                .strip_prefix("branch \"")
+                .and_then(|s| s.strip_suffix('"'))
+                .map(|s| s.to_string());
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
@@ -831,6 +872,12 @@ fn parse_git_config_basics(content: &str) -> GitConfigBasics {
                 out.user_name = val;
             } else if section == "user" && key == "email" {
                 out.user_email = val;
+            } else if key == "merge" {
+                if let Some(ref b) = current_branch {
+                    if !out.tracked_branches.iter().any(|x| x == b) {
+                        out.tracked_branches.push(b.clone());
+                    }
+                }
             }
         }
     }
@@ -945,7 +992,7 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
     let staged_count = files.iter().filter(|f| f.staged).count();
     let conflict_count = files.iter().filter(|f| f.conflicted).count();
 
-    let (days_since_commit, last_commit_msg, last_commit_author, is_unborn) =
+    let (days_since_commit, last_commit_ts, last_commit_msg, last_commit_author, is_unborn) =
         match git_out(path, &["log", "-1", "--format=%ct\t%an\t%s"]) {
             Some(line) if !line.is_empty() => {
                 let mut parts = line.splitn(3, '\t');
@@ -955,12 +1002,18 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
                     .unwrap_or(now_secs);
                 let author = parts.next().unwrap_or("").trim().to_string();
                 let msg = parts.next().unwrap_or("").trim().to_string();
-                (now_secs.saturating_sub(ts) / 86_400, msg, author, false)
+                (now_secs.saturating_sub(ts) / 86_400, ts, msg, author, false)
             }
-            _ => (0, "(no commits yet)".into(), String::new(), true),
+            _ => (0, 0, "(no commits yet)".into(), String::new(), true),
         };
 
-    let (ahead, behind, has_upstream) = if is_unborn || head_info.is_detached {
+    let branch_has_tracking = !head_info.is_detached
+        && cfg_basics
+            .tracked_branches
+            .iter()
+            .any(|b| b == &head_info.branch);
+    let (ahead, behind, has_upstream) = if is_unborn || head_info.is_detached || !branch_has_tracking
+    {
         (0, 0, false)
     } else {
         match git_out(path, &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
@@ -1010,6 +1063,7 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         last_commit_msg,
         last_commit_author,
         days_since_commit,
+        last_commit_ts,
         remote_url,
         github_web_url,
         user_name,
@@ -1025,21 +1079,34 @@ pub fn get_repo_detail(path_str: &str) -> RepoDetail {
                 git_out_raw(path, &["status", "--porcelain=v1", "-z", "-uall"]).unwrap_or_default();
             parse_porcelain_z(&status_raw)
         });
-        let h_local = s.spawn(|| {
-            git_out(path, &["branch", "--format=%(refname:short)"])
-                .unwrap_or_default()
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-        });
-        let h_remote = s.spawn(|| {
-            git_out(path, &["branch", "-r", "--format=%(refname:short)"])
-                .unwrap_or_default()
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty() && !l.ends_with("/HEAD"))
-                .collect::<Vec<_>>()
+        // Single `for-each-ref` replaces two separate `git branch` / `git branch -r` spawns!
+        let h_refs = s.spawn(|| {
+            let mut local = Vec::new();
+            let mut remote = Vec::new();
+            let raw = git_out(
+                path,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)\t%(refname:short)",
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+            )
+            .unwrap_or_default();
+            for line in raw.lines() {
+                if let Some((full, short)) = line.split_once('\t') {
+                    let s = short.trim();
+                    if s.is_empty() {
+                        continue;
+                    }
+                    if full.starts_with("refs/heads/") {
+                        local.push(s.to_string());
+                    } else if full.starts_with("refs/remotes/") && !s.ends_with("/HEAD") {
+                        remote.push(s.to_string());
+                    }
+                }
+            }
+            (local, remote)
         });
         let h_stashes = s.spawn(|| {
             git_out(path, &["stash", "list"])
@@ -1051,10 +1118,11 @@ pub fn get_repo_detail(path_str: &str) -> RepoDetail {
         });
         let h_commits = s.spawn(|| get_commits_graph(path, false, 80));
 
+        let (local_branches, remote_branches) = h_refs.join().unwrap_or_default();
         RepoDetail {
             files: h_files.join().unwrap_or_default(),
-            local_branches: h_local.join().unwrap_or_default(),
-            remote_branches: h_remote.join().unwrap_or_default(),
+            local_branches,
+            remote_branches,
             stashes: h_stashes.join().unwrap_or_default(),
             commits: h_commits.join().unwrap_or_default(),
         }
@@ -1916,4 +1984,191 @@ pub fn merge_pr(
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+
+// ── Wave 3: 3-Pane Conflict Resolver, Interactive Rebase & Image Diff ────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictFileData {
+    pub path: String,
+    pub content: String,
+    pub ours: String,
+    pub theirs: String,
+}
+
+pub fn read_conflict_file(path_str: &str, file_path: &str) -> Result<ConflictFileData, String> {
+    let repo = Path::new(path_str);
+    let target = repo.join(file_path);
+    let content = fs::read_to_string(&target)
+        .map_err(|e| format!("Failed to read {file_path}: {e}"))?;
+    let ours = git_out_raw(repo, &["show", &format!(":2:{file_path}")]).unwrap_or_default();
+    let theirs = git_out_raw(repo, &["show", &format!(":3:{file_path}")]).unwrap_or_default();
+    Ok(ConflictFileData {
+        path: file_path.to_string(),
+        content,
+        ours,
+        theirs,
+    })
+}
+
+pub fn save_resolved_conflict(
+    path_str: &str,
+    file_path: &str,
+    content: &str,
+) -> Result<String, String> {
+    let repo = Path::new(path_str);
+    let target = repo.join(file_path);
+    let tmp = target.with_extension("pushpull_tmp");
+    fs::write(&tmp, content).map_err(|e| format!("Write resolved file: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        fs::write(&target, content).map_err(|e2| format!("Save resolved file ({e}): {e2}"))?;
+    }
+    run_git_checked(path_str, &["add", "--", file_path])?;
+    Ok(format!("Resolved & staged {file_path}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebasePlanEntry {
+    pub hash: String,
+    pub action: String,
+    pub message: String,
+}
+
+pub fn run_interactive_rebase(
+    path_str: &str,
+    base_hash: &str,
+    entries: &[RebasePlanEntry],
+) -> Result<String, String> {
+    if entries.is_empty() {
+        return Err("Rebase plan is empty".into());
+    }
+    // Build git rebase todo lines (oldest commit first!)
+    let mut todo_lines = Vec::with_capacity(entries.len());
+    for e in entries {
+        let act = match e.action.as_str() {
+            "pick" | "reword" | "squash" | "fixup" | "drop" => e.action.as_str(),
+            _ => "pick",
+        };
+        let first_line = e.message.lines().next().unwrap_or("").trim();
+        todo_lines.push(format!("{act} {} {first_line}", e.hash));
+    }
+    let todo_content = format!("{}\n", todo_lines.join("\n"));
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir();
+    let todo_path = temp_dir.join(format!("pushpull-rebase-{ts}.todo"));
+    let msg_path = temp_dir.join(format!("pushpull-rebase-msg-{ts}.txt"));
+    fs::write(&todo_path, &todo_content).map_err(|e| format!("Write rebase todo: {e}"))?;
+
+    // Check if any entry has a custom reword/squash message
+    let custom_msg = entries
+        .iter()
+        .find(|e| (e.action == "reword" || e.action == "squash") && !e.message.trim().is_empty())
+        .map(|e| e.message.trim().to_string());
+    if let Some(ref m) = custom_msg {
+        let _ = fs::write(&msg_path, format!("{m}\n"));
+    }
+
+    let todo_posix = todo_path.to_string_lossy().replace('\\', "/");
+    let seq_editor = format!("cp \"{todo_posix}\"");
+    let mut cmd = silent_cmd("git");
+    cmd.current_dir(path_str)
+        .args(["rebase", "-i", base_hash])
+        .env("GIT_SEQUENCE_EDITOR", seq_editor);
+
+    if custom_msg.is_some() {
+        let msg_posix = msg_path.to_string_lossy().replace('\\', "/");
+        cmd.env("GIT_EDITOR", format!("cp \"{msg_posix}\""));
+    } else {
+        cmd.env("GIT_EDITOR", "true");
+    }
+
+    let out = cmd.output().map_err(|e| format!("git rebase -i: {e}"))?;
+    let _ = fs::remove_file(&todo_path);
+    let _ = fs::remove_file(&msg_path);
+
+    if out.status.success() {
+        Ok("Interactive rebase completed".into())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        Err(if detail.is_empty() {
+            "Rebase stopped (check conflicts in Changes tab)".into()
+        } else {
+            detail
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageDiffData {
+    pub before_data_url: Option<String>,
+    pub after_data_url: Option<String>,
+    pub before_bytes: usize,
+    pub after_bytes: usize,
+}
+
+fn image_mime(file_path: &str) -> &'static str {
+    let lower = file_path.to_lowercase();
+    if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".bmp") {
+        "image/bmp"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else {
+        "image/png"
+    }
+}
+
+pub fn get_image_diff_data(
+    path_str: &str,
+    file_path: &str,
+    staged: bool,
+) -> Result<ImageDiffData, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let repo = Path::new(path_str);
+    let mime = image_mime(file_path);
+
+    let before_spec = if staged {
+        format!("HEAD:{file_path}")
+    } else {
+        format!(":0:{file_path}")
+    };
+    let before_bytes_vec = silent_cmd("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["show", &before_spec])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| o.stdout)
+        .filter(|b| !b.is_empty() && b.len() <= 8 * 1024 * 1024);
+
+    let after_path = repo.join(file_path);
+    let after_bytes_vec = fs::read(&after_path)
+        .ok()
+        .filter(|b| !b.is_empty() && b.len() <= 8 * 1024 * 1024);
+
+    let before_bytes = before_bytes_vec.as_ref().map(|b| b.len()).unwrap_or(0);
+    let after_bytes = after_bytes_vec.as_ref().map(|b| b.len()).unwrap_or(0);
+
+    Ok(ImageDiffData {
+        before_data_url: before_bytes_vec.map(|b| format!("data:{mime};base64,{}", B64.encode(b))),
+        after_data_url: after_bytes_vec.map(|b| format!("data:{mime};base64,{}", B64.encode(b))),
+        before_bytes,
+        after_bytes,
+    })
 }

@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, CopyPlus, GitBranch, RotateCcw } from "lucide-react";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { DiffViewer } from "./DiffViewer";
+import { InteractiveRebaseModal } from "./InteractiveRebaseModal";
 import type { CommitDetail, CommitItem, ConfirmState, DiffResult } from "../types";
 
 interface Props {
@@ -113,9 +114,30 @@ export const HistoryPane: React.FC<Props> = ({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [rebaseBase, setRebaseBase] = useState<CommitItem | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const [listScrollTop, setListScrollTop] = useState(0);
+  const [listHeight, setListHeight] = useState(640);
 
-  // Load graph commits (`--all` toggle!)
   useEffect(() => {
+    const el = listScrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setListHeight(el.clientHeight || 640);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.height > 0) setListHeight(entry.contentRect.height);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Load graph commits (`--all` toggle!) — reuse repo_detail commits instantly when on HEAD!
+  useEffect(() => {
+    if (!allRefs && commits.length > 0) {
+      setGraphCommits(commits);
+      return;
+    }
     let cancelled = false;
     invoke<CommitItem[]>("list_commits_graph", {
       path: repoPath,
@@ -148,6 +170,17 @@ export const HistoryPane: React.FC<Props> = ({
   const { rows: graphRows, maxLanes } = useMemo(() => buildCommitGraph(filtered), [filtered]);
   const laneW = 12;
   const graphWidth = Math.max(22, maxLanes * laneW + 8);
+  const GRAPH_ROW_H = 44;
+  const GRAPH_OVERSCAN = 10;
+  const graphStart = Math.max(0, Math.floor(listScrollTop / GRAPH_ROW_H) - GRAPH_OVERSCAN);
+  const graphEnd = Math.min(
+    graphRows.length,
+    Math.ceil((listScrollTop + listHeight) / GRAPH_ROW_H) + GRAPH_OVERSCAN
+  );
+  const visibleGraphRows = useMemo(
+    () => graphRows.slice(graphStart, graphEnd),
+    [graphRows, graphStart, graphEnd]
+  );
 
   useEffect(() => {
     if (!selectedCommit && graphCommits.length > 0) {
@@ -320,6 +353,11 @@ export const HistoryPane: React.FC<Props> = ({
               },
             }),
         },
+        { divider: true, label: "" },
+        {
+          label: "Interactive rebase from here…",
+          onClick: () => setRebaseBase(c),
+        },
       ],
     });
   };
@@ -348,13 +386,19 @@ export const HistoryPane: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
-          {graphRows.map((row) => {
+        <div
+          ref={listScrollRef}
+          onScroll={(e) => setListScrollTop(e.currentTarget.scrollTop)}
+          style={{ contain: "layout style" }}
+          className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40"
+        >
+          {graphStart > 0 && <div style={{ height: graphStart * GRAPH_ROW_H }} />}
+          {visibleGraphRows.map((row) => {
             const c = row.commit;
             const active = selectedCommit?.hash === c.hash;
             const cx = row.lane * laneW + 10;
             const isMerge = (c.parents?.length ?? 0) > 1;
-            const rowH = 44;
+            const rowH = GRAPH_ROW_H;
             const cy = rowH / 2;
 
             return (
@@ -524,6 +568,9 @@ export const HistoryPane: React.FC<Props> = ({
               </div>
             );
           })}
+          {graphEnd < graphRows.length && (
+            <div style={{ height: (graphRows.length - graphEnd) * GRAPH_ROW_H }} />
+          )}
           {graphRows.length === 0 && (
             <div className="p-6 text-center text-xs text-zinc-500">No matching commits.</div>
           )}
@@ -637,6 +684,19 @@ export const HistoryPane: React.FC<Props> = ({
       </div>
 
       <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
+      {rebaseBase && (
+        <InteractiveRebaseModal
+          repoPath={repoPath}
+          baseCommit={rebaseBase}
+          commitsAboveBase={(() => {
+            const idx = graphCommits.findIndex((x) => x.hash === rebaseBase.hash);
+            return idx > 0 ? graphCommits.slice(0, idx) : [];
+          })()}
+          onClose={() => setRebaseBase(null)}
+          onComplete={onRefresh}
+          notify={notify}
+        />
+      )}
     </div>
   );
 };

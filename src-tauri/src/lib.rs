@@ -3,10 +3,124 @@ mod git_ops;
 
 use config::{AppConfig, CachedSnapshot};
 use git_ops::{
-    BulkResult, CommitDetail, DiffResult, GhAccount, GlobalIdentity, LocalRepo, PullRequestItem,
-    RemoteRepo, RepoDetail,
+    BulkResult, CommitDetail, ConflictFileData, DiffResult, GhAccount, GlobalIdentity,
+    ImageDiffData, LocalRepo, PullRequestItem, RebasePlanEntry, RemoteRepo, RepoDetail,
 };
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
+use tauri::{AppHandle, Emitter, State};
+
+struct WatcherState {
+    watcher: Mutex<Option<(RecommendedWatcher, String)>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl Default for WatcherState {
+    fn default() -> Self {
+        Self {
+            watcher: Mutex::new(None),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+fn should_ignore_fs_event(path: &Path) -> bool {
+    let s = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    s.contains("/.git/objects/")
+        || s.contains("/.git/logs/")
+        || s.contains("/.git/refs/remotes/")
+        || s.ends_with(".lock")
+        || s.ends_with(".pushpull_tmp")
+        || s.contains("/node_modules/")
+        || s.contains("/target/")
+        || s.contains("/dist/")
+        || s.contains("/.next/")
+        || s.contains("/build/")
+        || s.contains("/__pycache__/")
+}
+
+#[tauri::command]
+fn watch_repo(app: AppHandle, state: State<WatcherState>, path: String) -> Result<(), String> {
+    let mut guard = state.watcher.lock().map_err(|_| "watcher lock poisoned")?;
+    if let Some((_, ref current)) = *guard {
+        if current.eq_ignore_ascii_case(&path) {
+            return Ok(());
+        }
+    }
+    let watch_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let gen_ref = state.generation.clone();
+    let watched_path = path.clone();
+    let pending_emit = Arc::new(AtomicU64::new(0));
+    let pending_ref = pending_emit.clone();
+
+    let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+        if gen_ref.load(Ordering::SeqCst) != watch_gen {
+            return;
+        }
+        let Ok(event) = res else { return };
+        if event.paths.is_empty() || event.paths.iter().all(|p| should_ignore_fs_event(p)) {
+            return;
+        }
+        let ticket = pending_ref.fetch_add(1, Ordering::SeqCst) + 1;
+        let pending_inner = pending_ref.clone();
+        let gen_inner = gen_ref.clone();
+        let app_inner = app.clone();
+        let path_inner = watched_path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(320));
+            if gen_inner.load(Ordering::SeqCst) == watch_gen
+                && pending_inner.load(Ordering::SeqCst) == ticket
+            {
+                let _ = app_inner.emit("repo-fs-changed", path_inner);
+            }
+        });
+    })
+    .map_err(|e| format!("watch init: {e}"))?;
+
+    watcher
+        .watch(Path::new(&path), RecursiveMode::Recursive)
+        .map_err(|e| format!("watch path: {e}"))?;
+
+    *guard = Some((watcher, path));
+    Ok(())
+}
+
+#[tauri::command]
+async fn read_conflict_file(path: String, file_path: String) -> Result<ConflictFileData, String> {
+    bg_res(move || git_ops::read_conflict_file(&path, &file_path)).await
+}
+
+#[tauri::command]
+async fn save_resolved_conflict(
+    path: String,
+    file_path: String,
+    content: String,
+) -> Result<String, String> {
+    bg_res(move || git_ops::save_resolved_conflict(&path, &file_path, &content)).await
+}
+
+#[tauri::command]
+async fn interactive_rebase(
+    path: String,
+    base_hash: String,
+    entries: Vec<RebasePlanEntry>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::run_interactive_rebase(&path, &base_hash, &entries)).await
+}
+
+#[tauri::command]
+async fn image_diff(
+    path: String,
+    file_path: String,
+    staged: bool,
+) -> Result<ImageDiffData, String> {
+    bg_res(move || git_ops::get_image_diff_data(&path, &file_path, staged)).await
+}
 
 /// Helper to run blocking git/gh/fs work strictly OFF the Tauri main UI thread.
 async fn bg<T, F>(f: F) -> Result<T, String>
@@ -27,6 +141,12 @@ where
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|e| format!("worker error: {e}"))?
+}
+
+#[tauri::command]
+fn show_main_window(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[tauri::command]
@@ -134,6 +254,11 @@ async fn scan_local(
         git_ops::scan_local_roots(&roots, &manual_repos, auto_discover.unwrap_or(true))
     })
     .await
+}
+
+#[tauri::command]
+async fn refresh_repos_batch(paths: Vec<String>) -> Result<Vec<LocalRepo>, String> {
+    bg(move || git_ops::refresh_repos_batch(&paths)).await
 }
 
 #[tauri::command]
@@ -815,7 +940,28 @@ async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(WatcherState::default())
+        .setup(|app| {
+            use tauri::Manager;
+            // Safety fallback: guarantee the window becomes visible within 900ms even if JS fails.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                if let Some(win) = handle.get_webview_window("main") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            show_main_window,
+            watch_repo,
+            read_conflict_file,
+            save_resolved_conflict,
+            interactive_rebase,
+            image_diff,
             load_config,
             save_config,
             load_cache,
@@ -830,6 +976,7 @@ pub fn run() {
             clone_by_url,
             create_repo,
             scan_local,
+            refresh_repos_batch,
             refresh_single_repo,
             repo_detail,
             list_prs,

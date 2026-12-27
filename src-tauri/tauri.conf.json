@@ -18,7 +18,9 @@
         "minWidth": 960,
         "minHeight": 580,
         "center": true,
-        "resizable": true
+        "resizable": true,
+        "visible": false,
+        "backgroundColor": "#0f100f"
       }
     ],
     "security": {
