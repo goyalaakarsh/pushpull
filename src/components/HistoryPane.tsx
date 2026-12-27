@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Copy, GitCommitHorizontal, RotateCcw } from "lucide-react";
+import { Copy, CopyPlus, GitCommitHorizontal, RotateCcw } from "lucide-react";
 import { DiffViewer } from "./DiffViewer";
 import type { CommitDetail, CommitItem, ConfirmState, DiffResult } from "../types";
 
@@ -191,7 +191,7 @@ export const HistoryPane: React.FC<Props> = ({
                       className="text-zinc-500 hover:text-emerald-300"
                       title="Cherry-pick commit onto current branch"
                     >
-                      CP
+                      <CopyPlus size={11} />
                     </button>
                     <button
                       onClick={(e) => {

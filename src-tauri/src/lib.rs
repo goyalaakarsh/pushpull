@@ -430,6 +430,16 @@ async fn cherry_pick(path: String, hash: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn abort_cherry_pick(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["cherry-pick", "--abort"])).await
+}
+
+#[tauri::command]
+async fn continue_cherry_pick(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["cherry-pick", "--continue"])).await
+}
+
+#[tauri::command]
 async fn list_reflog(path: String) -> Result<Vec<String>, String> {
     bg_res(move || {
         let out = git_ops::run_git_checked(
@@ -740,6 +750,8 @@ pub fn run() {
             create_pr,
             reset_to_ref,
             cherry_pick,
+            abort_cherry_pick,
+            continue_cherry_pick,
             list_reflog,
             merge_branch,
             abort_merge,

@@ -184,6 +184,8 @@ pub struct LocalRepo {
     pub is_merging: bool,
     #[serde(default)]
     pub is_rebasing: bool,
+    #[serde(default)]
+    pub is_cherry_picking: bool,
     pub dirty_count: usize,
     pub staged_count: usize,
     #[serde(default)]
@@ -928,6 +930,10 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         .as_ref()
         .map(|gd| gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists())
         .unwrap_or(false);
+    let is_cherry_picking = git_dir
+        .as_ref()
+        .map(|gd| gd.join("CHERRY_PICK_HEAD").exists())
+        .unwrap_or(false);
 
     // Only 2–3 subprocesses instead of 8!
     let status_raw =
@@ -992,6 +998,7 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         has_upstream,
         is_merging,
         is_rebasing,
+        is_cherry_picking,
         dirty_count,
         staged_count,
         conflict_count,

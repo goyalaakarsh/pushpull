@@ -245,16 +245,23 @@ export const ChangesPane: React.FC<Props> = ({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* MERGE / REBASE IN-PROGRESS BANNER */}
-      {(repo.is_merging || repo.is_rebasing || conflicted.length > 0) && (
+      {/* MERGE / REBASE / CHERRY-PICK IN-PROGRESS BANNER */}
+      {(repo.is_merging || repo.is_rebasing || repo.is_cherry_picking || conflicted.length > 0) && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
           <div className="flex items-center gap-2">
             <GitMerge size={14} className="shrink-0 text-rose-400" />
             <span>
-              <b>{repo.is_rebasing ? "Rebase" : "Merge"} in progress</b>
+              <b>
+                {repo.is_rebasing
+                  ? "Rebase"
+                  : repo.is_cherry_picking
+                  ? "Cherry-pick"
+                  : "Merge"}{" "}
+                in progress
+              </b>
               {conflicted.length > 0
                 ? ` — ${conflicted.length} conflicted file${conflicted.length === 1 ? "" : "s"} remaining. Resolve with Ours / Theirs or VS Code.`
-                : " — All conflicts resolved! Enter a summary and commit to finish."}
+                : " — All conflicts resolved! Continue or commit to finish."}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
@@ -272,21 +279,36 @@ export const ChangesPane: React.FC<Props> = ({
                 Continue Rebase
               </button>
             )}
+            {repo.is_cherry_picking && conflicted.length === 0 && (
+              <button
+                onClick={() =>
+                  safeInvoke("continue_cherry_pick", { path: repo.path }, "Continued cherry-pick")
+                }
+                className="rounded bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-500"
+              >
+                Continue Cherry-pick
+              </button>
+            )}
             <button
-              onClick={() =>
+              onClick={() => {
+                const opLabel = repo.is_rebasing
+                  ? "rebase"
+                  : repo.is_cherry_picking
+                  ? "cherry-pick"
+                  : "merge";
+                const cmd = repo.is_rebasing
+                  ? "abort_rebase"
+                  : repo.is_cherry_picking
+                  ? "abort_cherry_pick"
+                  : "abort_merge";
                 askConfirm({
-                  title: `Abort ${repo.is_rebasing ? "rebase" : "merge"}?`,
+                  title: `Abort ${opLabel}?`,
                   description: "Restores the repository to its state before the operation started.",
                   confirmLabel: "Abort",
                   danger: true,
-                  onConfirm: () =>
-                    safeInvoke(
-                      repo.is_rebasing ? "abort_rebase" : "abort_merge",
-                      { path: repo.path },
-                      `Aborted ${repo.is_rebasing ? "rebase" : "merge"}`
-                    ),
-                })
-              }
+                  onConfirm: () => safeInvoke(cmd, { path: repo.path }, `Aborted ${opLabel}`),
+                });
+              }}
               className="rounded border border-rose-500/40 bg-rose-950/70 px-2.5 py-1 text-rose-200 hover:bg-rose-900"
             >
               Abort

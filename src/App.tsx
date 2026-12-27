@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Download, ExternalLink, X } from "lucide-react";
+import { BranchesPane } from "./components/BranchesPane";
 import { BulkModal } from "./components/BulkModal";
 import { ChangesPane } from "./components/ChangesPane";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -23,7 +24,7 @@ import type {
   StatusFile,
 } from "./types";
 
-type ActiveView = "changes" | "history" | "prs";
+type ActiveView = "changes" | "history" | "branches" | "prs";
 
 const normalizePath = (p: string) =>
   p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
@@ -892,6 +893,16 @@ export default function App() {
               >
                 History
               </button>
+              <button
+                onClick={() => setView("branches")}
+                className={`border-b-2 px-5 py-2 font-medium transition ${
+                  view === "branches"
+                    ? "border-sky-500 text-zinc-100"
+                    : "border-transparent text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Branches
+              </button>
               {view === "prs" && (
                 <button className="border-b-2 border-sky-500 px-5 py-2 font-medium text-zinc-100">
                   Pull Requests
@@ -970,6 +981,22 @@ export default function App() {
                     persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
                   }
                   onLoadFullDiff={() => setCommitDiffFull(true)}
+                  onRefresh={() => refreshOne(selectedLocal.path)}
+                  notify={notify}
+                  askConfirm={setConfirmState}
+                />
+              </div>
+            )}
+
+            {view === "branches" && (
+              <div className="h-full p-2.5">
+                <BranchesPane
+                  repo={selectedLocal}
+                  account={resolveAccountForRepo(selectedLocal)}
+                  localBranches={detail?.local_branches ?? []}
+                  remoteBranches={detail?.remote_branches ?? []}
+                  stashes={detail?.stashes ?? []}
+                  onAction={(act) => runAction(selectedLocal.path, act)}
                   onRefresh={() => refreshOne(selectedLocal.path)}
                   notify={notify}
                   askConfirm={setConfirmState}

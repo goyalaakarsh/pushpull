@@ -26,6 +26,7 @@ export interface LocalRepo {
   has_upstream?: boolean;
   is_merging?: boolean;
   is_rebasing?: boolean;
+  is_cherry_picking?: boolean;
   dirty_count: number;
   staged_count: number;
   conflict_count?: number;
