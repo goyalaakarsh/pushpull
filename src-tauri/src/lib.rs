@@ -143,35 +143,48 @@ where
         .map_err(|e| format!("worker error: {e}"))?
 }
 
-fn save_window_state(win: &tauri::WebviewWindow) {
+fn update_window_state(win: &tauri::WebviewWindow, state: &mut WindowState) -> bool {
+    if !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
+        return false;
+    }
     let maximized = win.is_maximized().unwrap_or(false);
-    let mut state = WindowState::load();
+    let mut changed = state.maximized != maximized;
     state.maximized = maximized;
-    if !maximized && !win.is_minimized().unwrap_or(false) {
+    if !maximized {
         if let Ok(size) = win.inner_size() {
             if size.width >= 600 && size.height >= 400 {
-                state.width = Some(size.width);
-                state.height = Some(size.height);
+                if state.width != Some(size.width) || state.height != Some(size.height) {
+                    state.width = Some(size.width);
+                    state.height = Some(size.height);
+                    changed = true;
+                }
             }
         }
         if let Ok(pos) = win.outer_position() {
             if pos.x > -10000 && pos.y > -10000 {
-                state.x = Some(pos.x);
-                state.y = Some(pos.y);
+                if state.x != Some(pos.x) || state.y != Some(pos.y) {
+                    state.x = Some(pos.x);
+                    state.y = Some(pos.y);
+                    changed = true;
+                }
             }
         }
     }
-    state.save();
+    changed
 }
 
-#[tauri::command]
-fn show_main_window(window: tauri::WebviewWindow) {
+fn reveal_window(window: &tauri::WebviewWindow) {
     let ws = WindowState::load();
-    if ws.maximized {
+    if ws.maximized && !window.is_maximized().unwrap_or(false) {
         let _ = window.maximize();
     }
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+#[tauri::command]
+fn show_main_window(window: tauri::WebviewWindow) {
+    reveal_window(&window);
 }
 
 #[tauri::command]
@@ -981,15 +994,29 @@ pub fn run() {
                         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
                     }
                 }
+                if ws.maximized {
+                    let _ = win.maximize();
+                }
+                let win_state = std::sync::Arc::new(std::sync::Mutex::new(ws));
                 let win_for_evt = win.clone();
-                win.on_window_event(move |event| {
-                    if matches!(
-                        event,
-                        tauri::WindowEvent::CloseRequested { .. }
-                            | tauri::WindowEvent::Destroyed
-                    ) {
-                        save_window_state(&win_for_evt);
+                win.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        if let Ok(mut guard) = win_state.lock() {
+                            update_window_state(&win_for_evt, &mut guard);
+                            guard.save();
+                        }
                     }
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                        if let Ok(mut guard) = win_state.lock() {
+                            let prev_max = guard.maximized;
+                            if update_window_state(&win_for_evt, &mut guard)
+                                && guard.maximized != prev_max
+                            {
+                                guard.save();
+                            }
+                        }
+                    }
+                    _ => {}
                 });
             }
             // Safety fallback: guarantee the window becomes visible within 900ms even if JS fails.
@@ -998,10 +1025,7 @@ pub fn run() {
                 std::thread::sleep(std::time::Duration::from_millis(900));
                 if let Some(win) = handle.get_webview_window("main") {
                     if !win.is_visible().unwrap_or(true) {
-                        if WindowState::load().maximized {
-                            let _ = win.maximize();
-                        }
-                        let _ = win.show();
+                        reveal_window(&win);
                     }
                 }
             });
