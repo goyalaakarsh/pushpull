@@ -197,7 +197,9 @@ export const TopBar: React.FC<Props> = ({
 
   const filteredRemoteBranches = useMemo(() => {
     const q = branchFilter.trim().toLowerCase();
-    return remoteBranches.filter((b) => !q || b.toLowerCase().includes(q));
+    return remoteBranches
+      .filter((b) => b.includes("/"))
+      .filter((b) => !q || b.toLowerCase().includes(q));
   }, [remoteBranches, branchFilter]);
 
   // Smart primary sync button state (exact GitHub Desktop model)
@@ -333,7 +335,7 @@ export const TopBar: React.FC<Props> = ({
               className="fixed inset-0 z-40"
               onClick={() => setRepoDropdownOpen(false)}
             />
-            <div className="absolute left-0 top-full z-50 flex max-h-[75vh] w-full flex-col overflow-hidden rounded-b-xl border border-t-0 border-zinc-700 bg-zinc-900 shadow-2xl">
+            <div className="absolute left-0 top-full z-50 flex h-[calc(100vh-50px)] w-full flex-col overflow-hidden border-r border-zinc-700 bg-zinc-900 shadow-2xl">
               <div className="flex flex-col gap-2 border-b border-zinc-800 p-2.5">
                 <div className="relative">
                   <Search
@@ -556,7 +558,7 @@ export const TopBar: React.FC<Props> = ({
               className="fixed inset-0 z-40"
               onClick={() => setBranchDropdownOpen(false)}
             />
-            <div className="absolute left-0 top-full z-50 flex max-h-[75vh] w-full flex-col overflow-hidden rounded-b-xl border border-t-0 border-zinc-700 bg-zinc-900 shadow-2xl">
+            <div className="absolute left-0 top-full z-50 flex h-[calc(100vh-50px)] w-full flex-col overflow-hidden border-r border-zinc-700 bg-zinc-900 shadow-2xl">
               <div className="flex flex-col gap-2 border-b border-zinc-800 p-2.5 text-xs">
                 <div className="relative">
                   <Search

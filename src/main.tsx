@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
+import "./zoom";
 
 // Suppress default WebView2 browser context menu (Back/Refresh/Save as/Print/More tools)
 // outside of editable text inputs so the app feels 100% native desktop.
