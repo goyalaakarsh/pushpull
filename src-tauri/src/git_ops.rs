@@ -198,6 +198,8 @@ pub struct LocalRepo {
     pub days_since_commit: u64,
     #[serde(default)]
     pub last_commit_ts: u64,
+    #[serde(default)]
+    pub last_activity_ts: u64,
     pub remote_url: String,
     pub github_web_url: Option<String>,
     pub user_name: String,
@@ -635,8 +637,9 @@ pub fn scan_local_roots(
         .collect();
 
     repos.sort_by(|a, b| {
-        b.last_commit_ts
-            .cmp(&a.last_commit_ts)
+        b.last_activity_ts
+            .max(b.last_commit_ts)
+            .cmp(&a.last_activity_ts.max(a.last_commit_ts))
             .then_with(|| a.days_since_commit.cmp(&b.days_since_commit))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
@@ -661,8 +664,9 @@ pub fn refresh_repos_batch(paths: &[String]) -> Vec<LocalRepo> {
         })
         .collect();
     repos.sort_by(|a, b| {
-        b.last_commit_ts
-            .cmp(&a.last_commit_ts)
+        b.last_activity_ts
+            .max(b.last_commit_ts)
+            .cmp(&a.last_activity_ts.max(a.last_commit_ts))
             .then_with(|| a.days_since_commit.cmp(&b.days_since_commit))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
@@ -991,6 +995,19 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
     let dirty_count = files.len();
     let staged_count = files.iter().filter(|f| f.staged).count();
     let conflict_count = files.iter().filter(|f| f.conflicted).count();
+    // Track newest modified uncommitted file (capped at 200 entries so huge dirty repos stay <1ms)
+    let latest_dirty_ts = files
+        .iter()
+        .take(200)
+        .filter_map(|f| {
+            fs::metadata(path.join(&f.path))
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+        })
+        .max()
+        .unwrap_or(0);
 
     let (days_since_commit, last_commit_ts, last_commit_msg, last_commit_author, is_unborn) =
         match git_out(path, &["log", "-1", "--format=%ct\t%an\t%s"]) {
@@ -1064,6 +1081,7 @@ fn inspect_local_repo(path: &Path, now_secs: u64) -> LocalRepo {
         last_commit_author,
         days_since_commit,
         last_commit_ts,
+        last_activity_ts: last_commit_ts.max(latest_dirty_ts),
         remote_url,
         github_web_url,
         user_name,

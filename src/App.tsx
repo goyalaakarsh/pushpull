@@ -405,12 +405,25 @@ export default function App() {
   }, [syncLocalOnly, syncRemoteRepos, notify]);
 
   // Fast zero-WalkDir batch refresh for already-known repos (keeps dropdown badges real-time!)
+  const sortByActivity = useCallback((list: LocalRepo[]) => {
+    list.sort((a, b) => {
+      const aTs = Math.max(a.last_activity_ts ?? 0, a.last_commit_ts ?? 0);
+      const bTs = Math.max(b.last_activity_ts ?? 0, b.last_commit_ts ?? 0);
+      if (bTs !== aTs) return bTs - aTs;
+      if (a.days_since_commit !== b.days_since_commit) {
+        return a.days_since_commit - b.days_since_commit;
+      }
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    });
+    return list;
+  }, []);
+
   const lastBatchAtRef = useRef<number>(0);
   const refreshKnownRepos = useCallback(async (force = false, overridePaths?: string[]) => {
     const paths = overridePaths ?? localReposRef.current.map((r) => r.path);
     if (paths.length === 0) return;
     const now = Date.now();
-    if (!force && now - lastBatchAtRef.current < 1000) return;
+    if (!force && now - lastBatchAtRef.current < 800) return;
     lastBatchAtRef.current = now;
     try {
       const fresh = await invoke<LocalRepo[]>("refresh_repos_batch", { paths });
@@ -418,28 +431,25 @@ export default function App() {
       setLocalRepos((prev) => {
         const freshMap = new Map(fresh.map((r) => [normalizePath(r.path), r]));
         const merged = prev.map((r) => freshMap.get(normalizePath(r.path)) ?? r);
-        merged.sort((a, b) => {
-          const tsDiff = (b.last_commit_ts ?? 0) - (a.last_commit_ts ?? 0);
-          if (tsDiff !== 0) return tsDiff;
-          if (a.days_since_commit !== b.days_since_commit) {
-            return a.days_since_commit - b.days_since_commit;
-          }
-          return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-        });
-        return merged;
+        return sortByActivity(merged);
       });
     } catch {
       /* ignore transient batch error */
     }
-  }, []);
+  }, [sortByActivity]);
   const refreshKnownReposRef = useRef(refreshKnownRepos);
   refreshKnownReposRef.current = refreshKnownRepos;
 
-  // Refresh all known repo badges immediately when opening the repo dropdown
+  // Refresh all known repo badges immediately on open + live 2.5s poll while sidebar dropdown is open
   useEffect(() => {
-    if (repoDropdownOpen) {
-      refreshKnownRepos(false);
-    }
+    if (!repoDropdownOpen) return;
+    refreshKnownRepos(true);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshKnownRepos(true);
+      }
+    }, 2500);
+    return () => window.clearInterval(id);
   }, [repoDropdownOpen, refreshKnownRepos]);
 
   // Refresh active repo + all known repo badges whenever the window regains focus
@@ -547,7 +557,9 @@ export default function App() {
         for (const key of fileDiffCacheRef.current.keys()) {
           if (key.startsWith(prefix)) fileDiffCacheRef.current.delete(key);
         }
-        setLocalRepos((prev) => prev.map((r) => (r.path === path ? syncedRepo : r)));
+        setLocalRepos((prev) =>
+          sortByActivity(prev.map((r) => (r.path === path ? syncedRepo : r)))
+        );
         if (selectedPathRef.current === path) {
           setDetail(d);
           setSelectedFile((prev) => {

@@ -37,6 +37,7 @@ export interface LocalRepo {
   last_commit_author: string;
   days_since_commit: number;
   last_commit_ts?: number;
+  last_activity_ts?: number;
   remote_url: string;
   github_web_url: string | null;
   user_name: string;

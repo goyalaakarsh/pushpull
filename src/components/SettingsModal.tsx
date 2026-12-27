@@ -374,6 +374,18 @@ export const SettingsModal: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        <div className="border-t border-zinc-800/80 pt-3 text-center text-[11px] text-zinc-500">
+          PushPull v6.0.0 · Built by{" "}
+          <a
+            href="https://aakarshgoyal.in"
+            target="_blank"
+            rel="noreferrer"
+            className="text-zinc-300 underline decoration-zinc-600 underline-offset-2 hover:text-white"
+          >
+            Aakarsh Goyal
+          </a>
+        </div>
       </div>
     </div>
   );
