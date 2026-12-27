@@ -11,6 +11,8 @@ interface Props {
   headerExtra?: React.ReactNode;
   emptyText?: string;
   defaultSplit?: boolean;
+  hunkMode?: "working" | "staged";
+  onApplyHunk?: (patch: string, reverse: boolean) => void;
 }
 
 interface SplitRow {
@@ -103,6 +105,8 @@ export const DiffViewer: React.FC<Props> = ({
   headerExtra,
   emptyText = "No diff output to display.",
   defaultSplit = false,
+  hunkMode,
+  onApplyHunk,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -112,6 +116,30 @@ export const DiffViewer: React.FC<Props> = ({
     if (!diff || !diff.text) return [];
     return diff.text.split("\n");
   }, [diff]);
+
+  // Extract file header lines (`diff --git ...`, `--- ...`, `+++ ...`) so any hunk can be applied standalone
+  const buildHunkPatch = (hunkStartIdx: number): string => {
+    const header: string[] = [];
+    for (const l of lines) {
+      if (l.startsWith("@@")) break;
+      if (
+        l.startsWith("diff ") ||
+        l.startsWith("index ") ||
+        l.startsWith("--- ") ||
+        l.startsWith("+++ ") ||
+        l.startsWith("new file ") ||
+        l.startsWith("deleted file ")
+      ) {
+        header.push(l);
+      }
+    }
+    const body: string[] = [lines[hunkStartIdx]];
+    for (let j = hunkStartIdx + 1; j < lines.length; j++) {
+      if (lines[j].startsWith("@@") || lines[j].startsWith("diff ")) break;
+      body.push(lines[j]);
+    }
+    return [...header, ...body].join("\n") + "\n";
+  };
 
   const splitRows = useMemo(() => {
     if (!split) return [];
@@ -308,7 +336,7 @@ export const DiffViewer: React.FC<Props> = ({
               return (
                 <div
                   key={i}
-                  className={`flex min-w-0 ${cls}`}
+                  className={`flex min-w-0 items-center ${cls}`}
                   style={useVirtual ? { height: ROW_HEIGHT } : undefined}
                 >
                   <span
@@ -323,6 +351,33 @@ export const DiffViewer: React.FC<Props> = ({
                   >
                     {line || " "}
                   </span>
+                  {onApplyHunk && line.startsWith("@@") && hunkMode && (
+                    <div className="flex shrink-0 items-center gap-1 pr-2 font-sans text-[9.5px]">
+                      {hunkMode === "working" ? (
+                        <>
+                          <button
+                            onClick={() => onApplyHunk(buildHunkPatch(i), false)}
+                            className="rounded bg-emerald-600/25 px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-600/40"
+                          >
+                            Stage Hunk
+                          </button>
+                          <button
+                            onClick={() => onApplyHunk(buildHunkPatch(i), true)}
+                            className="rounded bg-rose-600/20 px-1.5 py-0.5 text-rose-300 hover:bg-rose-600/35"
+                          >
+                            Discard
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => onApplyHunk(buildHunkPatch(i), true)}
+                          className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-700"
+                        >
+                          Unstage Hunk
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}

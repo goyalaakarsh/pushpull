@@ -219,6 +219,8 @@ pub struct StatusFile {
 pub struct CommitItem {
     pub hash: String,
     pub short_hash: String,
+    #[serde(default)]
+    pub parents: Vec<String>,
     pub author: String,
     pub rel_time: String,
     pub refs: String,
@@ -1047,26 +1049,7 @@ pub fn get_repo_detail(path_str: &str) -> RepoDetail {
                 .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>()
         });
-        let h_commits = s.spawn(|| {
-            git_out(
-                path,
-                &["log", "-50", "--pretty=format:%H\t%h\t%an\t%ar\t%D\t%s"],
-            )
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let mut p = line.splitn(6, '\t');
-                Some(CommitItem {
-                    hash: p.next()?.to_string(),
-                    short_hash: p.next()?.to_string(),
-                    author: p.next()?.to_string(),
-                    rel_time: p.next()?.to_string(),
-                    refs: p.next()?.to_string(),
-                    subject: p.next()?.to_string(),
-                })
-            })
-            .collect::<Vec<_>>()
-        });
+        let h_commits = s.spawn(|| get_commits_graph(path, false, 80));
 
         RepoDetail {
             files: h_files.join().unwrap_or_default(),
@@ -1163,6 +1146,93 @@ pub fn get_file_diff(
     };
     let raw = git_out_raw(path, &args).unwrap_or_default();
     build_diff_result(&raw, max_lines)
+}
+
+pub fn get_commits_graph(path: &Path, all_refs: bool, limit: usize) -> Vec<CommitItem> {
+    let limit_arg = format!("-{limit}");
+    let mut args = vec!["log", "--topo-order"];
+    if all_refs {
+        args.push("--all");
+    }
+    args.push(&limit_arg);
+    args.push("--pretty=format:%H\t%h\t%P\t%an\t%ar\t%D\t%s");
+    git_out(path, &args)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut p = line.splitn(7, '\t');
+            let hash = p.next()?.to_string();
+            let short_hash = p.next()?.to_string();
+            let parents_raw = p.next()?;
+            let parents = parents_raw
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            Some(CommitItem {
+                hash,
+                short_hash,
+                parents,
+                author: p.next()?.to_string(),
+                rel_time: p.next()?.to_string(),
+                refs: p.next()?.to_string(),
+                subject: p.next()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn apply_hunk_patch(
+    path_str: &str,
+    patch: &str,
+    cached: bool,
+    reverse: bool,
+) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut args = vec!["apply", "--unidiff-zero", "--whitespace=nowarn"];
+    if cached {
+        args.push("--cached");
+    }
+    if reverse {
+        args.push("-R");
+    }
+    let mut child = silent_cmd("git")
+        .arg("-C")
+        .arg(path_str)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git apply: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("patch stdin: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("git apply wait: {e}"))?;
+    if out.status.success() {
+        Ok(if reverse {
+            if cached {
+                "Unstaged hunk".into()
+            } else {
+                "Discarded hunk".into()
+            }
+        } else {
+            "Staged hunk".into()
+        })
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn get_stash_diff(path_str: &str, idx: usize) -> DiffResult {
+    let ref_name = format!("stash@{{{idx}}}");
+    let raw = git_out_raw(Path::new(path_str), &["stash", "show", "-p", &ref_name])
+        .unwrap_or_default();
+    build_diff_result(&raw, 800)
 }
 
 pub fn get_commit_diff(path_str: &str, hash: &str, full: bool) -> DiffResult {

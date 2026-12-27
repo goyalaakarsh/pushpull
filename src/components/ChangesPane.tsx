@@ -8,6 +8,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { DiffViewer } from "./DiffViewer";
 import type { ConfirmState, DiffResult, LocalRepo, StatusFile } from "../types";
 
@@ -80,6 +81,7 @@ export const ChangesPane: React.FC<Props> = ({
   askConfirm,
 }) => {
   const [fileFilter, setFileFilter] = useState("");
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
@@ -128,6 +130,94 @@ export const ChangesPane: React.FC<Props> = ({
         onClick={() => {
           onSelectFile(f);
           onDiffModeChange(f.staged && !f.unstaged && !f.untracked ? "staged" : "working");
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const dotIdx = f.path.lastIndexOf(".");
+          const ext = dotIdx > f.path.lastIndexOf("/") ? f.path.slice(dotIdx) : "";
+          const slashIdx = f.path.lastIndexOf("/");
+          const folder = slashIdx > 0 ? f.path.slice(0, slashIdx) + "/" : "";
+          setCtxMenu({
+            x: e.clientX,
+            y: e.clientY,
+            items: [
+              {
+                label: isChecked ? "Exclude from commit" : "Include in commit",
+                disabled: f.conflicted,
+                onClick: () => onToggleInclude(f.path),
+              },
+              {
+                label: "Copy relative path",
+                onClick: () => {
+                  navigator.clipboard.writeText(f.path);
+                  notify(`Copied ${f.path}`);
+                },
+              },
+              {
+                label: "Open in VS Code",
+                onClick: () =>
+                  invoke("open_external", {
+                    target: `${repo.path}\\${f.path.replace(/\//g, "\\")}`,
+                    kind: "vscode",
+                  }),
+              },
+              { divider: true, label: "" },
+              {
+                label: `Ignore "${f.path}"`,
+                onClick: () =>
+                  safeInvoke("add_to_gitignore", { path: repo.path, pattern: f.path }),
+              },
+              ...(ext
+                ? [
+                    {
+                      label: `Ignore all "*${ext}"`,
+                      onClick: () =>
+                        safeInvoke("add_to_gitignore", {
+                          path: repo.path,
+                          pattern: `*${ext}`,
+                        }),
+                    },
+                  ]
+                : []),
+              ...(folder
+                ? [
+                    {
+                      label: `Ignore folder "${folder}"`,
+                      onClick: () =>
+                        safeInvoke("add_to_gitignore", {
+                          path: repo.path,
+                          pattern: folder,
+                        }),
+                    },
+                  ]
+                : []),
+              { divider: true, label: "" },
+              {
+                label: f.untracked ? "Move to Recycle Bin" : "Discard changes",
+                danger: true,
+                disabled: f.conflicted,
+                onClick: () =>
+                  askConfirm({
+                    title: f.untracked
+                      ? "Move untracked file to Recycle Bin?"
+                      : "Discard local changes?",
+                    description: f.untracked
+                      ? `"${f.path}" will be moved to the Windows Recycle Bin.`
+                      : `All uncommitted changes to "${f.path}" will be reverted.`,
+                    confirmLabel: f.untracked ? "Move to Recycle Bin" : "Discard",
+                    danger: true,
+                    onConfirm: () =>
+                      safeInvoke(
+                        "discard_file",
+                        { path: repo.path, filePath: f.path, untracked: f.untracked },
+                        f.untracked
+                          ? `Moved ${f.path} to Recycle Bin`
+                          : `Discarded ${f.path}`
+                      ),
+                  }),
+              },
+            ],
+          });
         }}
         className={`group flex cursor-pointer items-center gap-2 border-b border-zinc-800/40 px-3 py-1.5 text-[11.5px] transition ${
           active ? "bg-sky-600/20 text-white" : "hover:bg-zinc-800/50"
@@ -393,6 +483,24 @@ export const ChangesPane: React.FC<Props> = ({
 
           {/* Pinned Commit Box */}
           <div className="flex shrink-0 flex-col gap-1.5 border-t border-zinc-800 bg-zinc-900/80 px-3 py-2.5">
+            <div className="flex flex-wrap gap-1">
+              {["feat:", "fix:", "refactor:", "chore:", "docs:", "perf:"].map((prefix) => (
+                <button
+                  key={prefix}
+                  onClick={() => {
+                    const cleaned = commitSummary.replace(
+                      /^(feat|fix|refactor|chore|docs|perf|style|test)(\([^)]*\))?:\s*/i,
+                      ""
+                    );
+                    onCommitSummaryChange(`${prefix} ${cleaned}`);
+                  }}
+                  className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100"
+                  title={`Prefix summary with ${prefix}`}
+                >
+                  {prefix}
+                </button>
+              ))}
+            </div>
             <input
               value={commitSummary}
               onChange={(e) => onCommitSummaryChange(e.target.value)}
@@ -516,6 +624,22 @@ export const ChangesPane: React.FC<Props> = ({
                 onToggleWrap={onToggleWrap}
                 onLoadFull={onLoadFullDiff}
                 title={selectedFile?.path}
+                hunkMode={
+                  selectedFile && !selectedFile.untracked && !selectedFile.conflicted
+                    ? diffMode
+                    : undefined
+                }
+                onApplyHunk={
+                  selectedFile && !selectedFile.untracked && !selectedFile.conflicted
+                    ? (patch, reverse) =>
+                        safeInvoke("apply_hunk_patch", {
+                          path: repo.path,
+                          patch,
+                          cached: diffMode === "staged" || !reverse,
+                          reverse,
+                        })
+                    : undefined
+                }
                 headerExtra={
                   canToggleStaged && (
                     <div className="flex overflow-hidden rounded border border-zinc-700 text-[10px]">
@@ -547,6 +671,7 @@ export const ChangesPane: React.FC<Props> = ({
           )}
         </div>
       </div>
+      <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
     </div>
   );
 };

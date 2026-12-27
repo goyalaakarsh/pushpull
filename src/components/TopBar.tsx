@@ -9,7 +9,6 @@ import {
   Cloud,
   FolderPlus,
   GitBranch,
-  GitPullRequest,
   Layers,
   Lock,
   Plus,
@@ -58,7 +57,7 @@ interface Props {
   onRefreshAll: () => void;
   onNewRepo: () => void;
   onOpenBulk: () => void;
-  onOpenPrs: () => void;
+  onOpenPrs?: () => void;
   onOpenSettings: () => void;
   repoDropdownOpen: boolean;
   setRepoDropdownOpen: (v: boolean) => void;
@@ -111,7 +110,6 @@ export const TopBar: React.FC<Props> = ({
   onRefreshAll,
   onNewRepo,
   onOpenBulk,
-  onOpenPrs,
   onOpenSettings,
   repoDropdownOpen,
   setRepoDropdownOpen,
@@ -833,16 +831,6 @@ export const TopBar: React.FC<Props> = ({
             className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-600/20 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-600/30"
           >
             <UserCheck size={12} /> Use {selectedAccount}
-          </button>
-        )}
-
-        {selectedLocal && hasRemote && (
-          <button
-            onClick={onOpenPrs}
-            className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-            title="Pull Requests"
-          >
-            <GitPullRequest size={12} /> PRs
           </button>
         )}
 

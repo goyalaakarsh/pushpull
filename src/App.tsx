@@ -903,8 +903,15 @@ export default function App() {
               >
                 Branches
               </button>
-              {view === "prs" && (
-                <button className="border-b-2 border-sky-500 px-5 py-2 font-medium text-zinc-100">
+              {selectedLocal.remote_url && (
+                <button
+                  onClick={() => setView("prs")}
+                  className={`border-b-2 px-5 py-2 font-medium transition ${
+                    view === "prs"
+                      ? "border-sky-500 text-zinc-100"
+                      : "border-transparent text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
                   Pull Requests
                 </button>
               )}

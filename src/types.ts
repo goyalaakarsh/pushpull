@@ -55,6 +55,7 @@ export interface StatusFile {
 export interface CommitItem {
   hash: string;
   short_hash: string;
+  parents?: string[];
   author: string;
   rel_time: string;
   refs: string;

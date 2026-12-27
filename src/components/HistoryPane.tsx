@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Copy, CopyPlus, GitCommitHorizontal, RotateCcw } from "lucide-react";
+import { Copy, CopyPlus, GitBranch, RotateCcw } from "lucide-react";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { DiffViewer } from "./DiffViewer";
 import type { CommitDetail, CommitItem, ConfirmState, DiffResult } from "../types";
 
@@ -18,6 +19,69 @@ interface Props {
   onRefresh: () => Promise<void>;
   notify: (msg: string) => void;
   askConfirm: (c: ConfirmState) => void;
+}
+
+const LANE_COLORS = [
+  "#0fbf75", // emerald
+  "#38bdf8", // sky
+  "#a78bfa", // violet
+  "#f59e0b", // amber
+  "#f43f5e", // rose
+  "#ec4899", // pink
+  "#22d3ee", // cyan
+  "#84cc16", // lime
+];
+
+interface GraphRow {
+  commit: CommitItem;
+  lane: number;
+  color: string;
+  lanesBefore: (string | null)[];
+  lanesAfter: (string | null)[];
+}
+
+function buildCommitGraph(commits: CommitItem[]): { rows: GraphRow[]; maxLanes: number } {
+  const lanes: (string | null)[] = [];
+  let maxLanes = 1;
+  const rows: GraphRow[] = [];
+
+  for (const c of commits) {
+    const lanesBefore = [...lanes];
+    let lane = lanes.indexOf(c.hash);
+    if (lane === -1) {
+      lane = lanes.indexOf(null);
+      if (lane === -1) {
+        lane = lanes.length;
+        lanes.push(c.hash);
+      } else {
+        lanes[lane] = c.hash;
+      }
+    }
+    const color = LANE_COLORS[lane % LANE_COLORS.length];
+    const parents = c.parents ?? [];
+
+    // Replace current commit slot with first parent (or clear if root commit)
+    lanes[lane] = parents[0] ?? null;
+
+    // Place additional merge parents into lanes if not already tracked
+    for (let i = 1; i < parents.length; i++) {
+      const p = parents[i];
+      if (!lanes.includes(p)) {
+        const free = lanes.indexOf(null);
+        if (free === -1) lanes.push(p);
+        else lanes[free] = p;
+      }
+    }
+
+    // Trim trailing empty lanes
+    while (lanes.length > 0 && lanes[lanes.length - 1] === null) {
+      lanes.pop();
+    }
+    maxLanes = Math.max(maxLanes, lanesBefore.length, lanes.length, lane + 1);
+    rows.push({ commit: c, lane, color, lanesBefore, lanesAfter: [...lanes] });
+  }
+
+  return { rows, maxLanes: Math.min(maxLanes, 8) };
 }
 
 const fileStatusColor = (s: string) => {
@@ -40,32 +104,57 @@ export const HistoryPane: React.FC<Props> = ({
   notify,
   askConfirm,
 }) => {
+  const [allRefs, setAllRefs] = useState(true);
+  const [graphCommits, setGraphCommits] = useState<CommitItem[]>(commits);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState<DiffResult | null>(null);
   const [fullDiff, setFullDiff] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+
+  // Load graph commits (`--all` toggle!)
+  useEffect(() => {
+    let cancelled = false;
+    invoke<CommitItem[]>("list_commits_graph", {
+      path: repoPath,
+      allRefs,
+      limit: 120,
+    })
+      .then((list) => {
+        if (!cancelled) setGraphCommits(list);
+      })
+      .catch(() => {
+        if (!cancelled) setGraphCommits(commits);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repoPath, allRefs, commits]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return commits;
-    return commits.filter(
+    if (!q) return graphCommits;
+    return graphCommits.filter(
       (c) =>
         c.subject.toLowerCase().includes(q) ||
         c.author.toLowerCase().includes(q) ||
-        c.short_hash.toLowerCase().includes(q)
+        c.short_hash.toLowerCase().includes(q) ||
+        c.refs.toLowerCase().includes(q)
     );
-  }, [commits, filter]);
+  }, [graphCommits, filter]);
 
-  // Auto-select first commit on load
+  const { rows: graphRows, maxLanes } = useMemo(() => buildCommitGraph(filtered), [filtered]);
+  const laneW = 12;
+  const graphWidth = Math.max(22, maxLanes * laneW + 8);
+
   useEffect(() => {
-    if (!selectedCommit && commits.length > 0) {
-      onSelectCommit(commits[0]);
+    if (!selectedCommit && graphCommits.length > 0) {
+      onSelectCommit(graphCommits[0]);
     }
-  }, [commits, selectedCommit, onSelectCommit]);
+  }, [graphCommits, selectedCommit, onSelectCommit]);
 
-  // Load commit metadata & changed files list (fast, supports merge commits!)
   useEffect(() => {
     if (!selectedCommit) {
       setDetail(null);
@@ -97,7 +186,6 @@ export const HistoryPane: React.FC<Props> = ({
     };
   }, [repoPath, selectedCommit?.hash]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load per-file diff for the selected commit file
   useEffect(() => {
     if (!selectedCommit || !selectedFile) {
       setFileDiff(null);
@@ -127,112 +215,317 @@ export const HistoryPane: React.FC<Props> = ({
     };
   }, [repoPath, selectedCommit?.hash, selectedFile, fullDiff]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const openCommitMenu = (e: React.MouseEvent, c: CommitItem) => {
+    e.preventDefault();
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: `Copy SHA (${c.short_hash})`,
+          onClick: () => {
+            navigator.clipboard.writeText(c.hash);
+            notify(`Copied ${c.short_hash}`);
+          },
+        },
+        {
+          label: "Copy commit subject",
+          onClick: () => {
+            navigator.clipboard.writeText(c.subject);
+            notify("Copied commit message");
+          },
+        },
+        { divider: true, label: "" },
+        {
+          label: "Cherry-pick onto HEAD",
+          onClick: () =>
+            askConfirm({
+              title: `Cherry-pick ${c.short_hash}?`,
+              description: `Applies "${c.subject}" on top of the current branch.`,
+              confirmLabel: "Cherry-pick",
+              onConfirm: async () => {
+                try {
+                  notify(await invoke<string>("cherry_pick", { path: repoPath, hash: c.hash }));
+                  await onRefresh();
+                } catch (err) {
+                  notify(String(err));
+                }
+              },
+            }),
+        },
+        {
+          label: "Revert commit",
+          onClick: () =>
+            askConfirm({
+              title: `Revert ${c.short_hash}?`,
+              description: `Creates a revert commit undoing "${c.subject}".`,
+              confirmLabel: "Revert",
+              danger: true,
+              onConfirm: async () => {
+                try {
+                  notify(await invoke<string>("revert_commit", { path: repoPath, hash: c.hash }));
+                  await onRefresh();
+                } catch (err) {
+                  notify(String(err));
+                }
+              },
+            }),
+        },
+        { divider: true, label: "" },
+        {
+          label: "Soft reset HEAD here",
+          onClick: () =>
+            askConfirm({
+              title: `Soft reset to ${c.short_hash}?`,
+              description: "Moves HEAD here and keeps changes staged.",
+              confirmLabel: "Soft Reset",
+              onConfirm: async () => {
+                try {
+                  notify(
+                    await invoke<string>("reset_to_ref", {
+                      path: repoPath,
+                      target: c.hash,
+                      mode: "soft",
+                    })
+                  );
+                  await onRefresh();
+                } catch (err) {
+                  notify(String(err));
+                }
+              },
+            }),
+        },
+        {
+          label: "Hard reset HEAD here",
+          danger: true,
+          onClick: () =>
+            askConfirm({
+              title: `Hard reset to ${c.short_hash}?`,
+              description: "Moves HEAD here and DISCARDS all uncommitted changes.",
+              confirmLabel: "Hard Reset",
+              danger: true,
+              onConfirm: async () => {
+                try {
+                  notify(
+                    await invoke<string>("reset_to_ref", {
+                      path: repoPath,
+                      target: c.hash,
+                      mode: "hard",
+                    })
+                  );
+                  await onRefresh();
+                } catch (err) {
+                  notify(String(err));
+                }
+              },
+            }),
+        },
+      ],
+    });
+  };
+
   return (
     <div className="flex h-full min-h-0 gap-2">
-      {/* Column 1: Commits List */}
-      <div className="flex w-72 shrink-0 flex-col gap-2">
-        <input
-          value={filter}
-          onChange={(e) => onFilterChange(e.target.value)}
-          placeholder="Search commits, authors, hashes…"
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
-        />
+      {/* Column 1: SVG Commit Graph + Commits List */}
+      <div className="flex w-80 shrink-0 flex-col gap-2">
+        <div className="flex items-center gap-1.5">
+          <input
+            value={filter}
+            onChange={(e) => onFilterChange(e.target.value)}
+            placeholder="Search commits, refs, hashes…"
+            className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+          />
+          <button
+            onClick={() => setAllRefs((v) => !v)}
+            className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1.5 text-[10px] font-medium transition ${
+              allRefs
+                ? "border-sky-500/40 bg-sky-600/20 text-sky-300"
+                : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+            }`}
+            title="Toggle showing all branches & tags (--all) vs current branch"
+          >
+            <GitBranch size={11} /> {allRefs ? "All" : "HEAD"}
+          </button>
+        </div>
+
         <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
-          {filtered.map((c) => {
+          {graphRows.map((row) => {
+            const c = row.commit;
             const active = selectedCommit?.hash === c.hash;
+            const cx = row.lane * laneW + 10;
+            const isMerge = (c.parents?.length ?? 0) > 1;
+            const rowH = 44;
+            const cy = rowH / 2;
+
             return (
               <div
                 key={c.hash}
                 onClick={() => onSelectCommit(c)}
-                className={`cursor-pointer border-b border-zinc-800/60 px-3 py-2 text-xs transition ${
+                onContextMenu={(e) => openCommitMenu(e, c)}
+                style={{ height: rowH }}
+                className={`group flex cursor-pointer items-center border-b border-zinc-800/50 pr-2 text-xs transition ${
                   active ? "bg-sky-600/20" : "hover:bg-zinc-800/50"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <GitCommitHorizontal size={12} className="shrink-0 text-sky-400" />
-                    <span className="truncate font-medium text-zinc-100">
-                      {c.subject}
-                    </span>
-                  </span>
-                  <div className="flex shrink-0 gap-1">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigator.clipboard.writeText(c.hash);
-                        notify(`Copied ${c.short_hash}`);
-                      }}
-                      className="text-zinc-500 hover:text-zinc-200"
-                      title="Copy full commit hash"
-                    >
-                      <Copy size={11} />
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        askConfirm({
-                          title: `Cherry-pick commit ${c.short_hash}?`,
-                          description: `Applies "${c.subject}" on top of the current branch.`,
-                          confirmLabel: "Cherry-pick",
-                          onConfirm: async () => {
-                            try {
-                              const msg = await invoke<string>("cherry_pick", {
-                                path: repoPath,
-                                hash: c.hash,
-                              });
-                              notify(msg);
-                              await onRefresh();
-                            } catch (err) {
-                              notify(String(err));
-                            }
-                          },
-                        });
-                      }}
-                      className="text-zinc-500 hover:text-emerald-300"
-                      title="Cherry-pick commit onto current branch"
-                    >
-                      <CopyPlus size={11} />
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        askConfirm({
-                          title: `Revert commit ${c.short_hash}?`,
-                          description: `"${c.subject}" will be undone with a new revert commit.`,
-                          confirmLabel: "Revert",
-                          danger: true,
-                          onConfirm: async () => {
-                            try {
-                              const msg = await invoke<string>("revert_commit", {
-                                path: repoPath,
-                                hash: c.hash,
-                              });
-                              notify(msg);
-                              await onRefresh();
-                            } catch (err) {
-                              notify(String(err));
-                            }
-                          },
-                        });
-                      }}
-                      className="text-zinc-500 hover:text-amber-300"
-                      title="Revert commit"
-                    >
-                      <RotateCcw size={11} />
-                    </button>
+                {/* SVG Swimlane Graph */}
+                <svg
+                  width={graphWidth}
+                  height={rowH}
+                  className="shrink-0"
+                  aria-hidden="true"
+                >
+                  {/* Pass-through vertical lines from previous row */}
+                  {row.lanesBefore.map((h, i) => {
+                    if (!h) return null;
+                    const x = i * laneW + 10;
+                    const col = LANE_COLORS[i % LANE_COLORS.length];
+                    return (
+                      <line
+                        key={`in-${i}`}
+                        x1={x}
+                        y1={0}
+                        x2={x}
+                        y2={i === row.lane ? cy : rowH}
+                        stroke={col}
+                        strokeWidth={1.6}
+                        strokeOpacity={0.7}
+                      />
+                    );
+                  })}
+                  {/* Outgoing lines to next row */}
+                  {row.lanesAfter.map((h, i) => {
+                    if (!h) return null;
+                    const x = i * laneW + 10;
+                    const col = LANE_COLORS[i % LANE_COLORS.length];
+                    const isParent = (c.parents ?? []).includes(h);
+                    if (isParent && i !== row.lane) {
+                      return (
+                        <path
+                          key={`out-${i}`}
+                          d={`M ${cx} ${cy} C ${cx} ${rowH * 0.72}, ${x} ${rowH * 0.45}, ${x} ${rowH}`}
+                          fill="none"
+                          stroke={col}
+                          strokeWidth={1.6}
+                          strokeOpacity={0.75}
+                        />
+                      );
+                    }
+                    if (i === row.lane) {
+                      return (
+                        <line
+                          key={`out-${i}`}
+                          x1={x}
+                          y1={cy}
+                          x2={x}
+                          y2={rowH}
+                          stroke={row.color}
+                          strokeWidth={1.6}
+                          strokeOpacity={0.85}
+                        />
+                      );
+                    }
+                    return null;
+                  })}
+                  {/* Commit dot */}
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isMerge ? 4.2 : 3.2}
+                    fill={isMerge ? "#0f100f" : row.color}
+                    stroke={row.color}
+                    strokeWidth={isMerge ? 2 : 1.2}
+                  />
+                </svg>
+
+                <div className="min-w-0 flex-1 pl-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate font-medium text-zinc-100">{c.subject}</span>
+                    <div className="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigator.clipboard.writeText(c.hash);
+                          notify(`Copied ${c.short_hash}`);
+                        }}
+                        className="text-zinc-500 hover:text-zinc-200"
+                        title="Copy full SHA"
+                      >
+                        <Copy size={11} />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          askConfirm({
+                            title: `Cherry-pick ${c.short_hash}?`,
+                            description: `Applies "${c.subject}" on top of the current branch.`,
+                            confirmLabel: "Cherry-pick",
+                            onConfirm: async () => {
+                              try {
+                                notify(
+                                  await invoke<string>("cherry_pick", {
+                                    path: repoPath,
+                                    hash: c.hash,
+                                  })
+                                );
+                                await onRefresh();
+                              } catch (err) {
+                                notify(String(err));
+                              }
+                            },
+                          });
+                        }}
+                        className="text-zinc-500 hover:text-emerald-300"
+                        title="Cherry-pick commit"
+                      >
+                        <CopyPlus size={11} />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          askConfirm({
+                            title: `Revert ${c.short_hash}?`,
+                            description: `"${c.subject}" will be undone with a new revert commit.`,
+                            confirmLabel: "Revert",
+                            danger: true,
+                            onConfirm: async () => {
+                              try {
+                                notify(
+                                  await invoke<string>("revert_commit", {
+                                    path: repoPath,
+                                    hash: c.hash,
+                                  })
+                                );
+                                await onRefresh();
+                              } catch (err) {
+                                notify(String(err));
+                              }
+                            },
+                          });
+                        }}
+                        className="text-zinc-500 hover:text-amber-300"
+                        title="Revert commit"
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="mt-0.5 truncate text-[10px] text-zinc-500">
-                  <span className="font-mono text-sky-300">{c.short_hash}</span> ·{" "}
-                  {c.author} · {c.rel_time}
+                  <div className="flex items-center gap-1.5 truncate text-[10px] text-zinc-500">
+                    <span className="font-mono text-sky-300">{c.short_hash}</span>
+                    <span className="truncate">{c.author}</span>
+                    <span>·</span>
+                    <span className="shrink-0">{c.rel_time}</span>
+                    {c.refs && (
+                      <span className="truncate rounded bg-zinc-800 px-1 text-[9px] text-emerald-300">
+                        {c.refs.split(",")[0].trim()}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             );
           })}
-          {filtered.length === 0 && (
-            <div className="p-6 text-center text-xs text-zinc-500">
-              No matching commits.
-            </div>
+          {graphRows.length === 0 && (
+            <div className="p-6 text-center text-xs text-zinc-500">No matching commits.</div>
           )}
         </div>
       </div>
@@ -267,7 +560,7 @@ export const HistoryPane: React.FC<Props> = ({
                   <span>·</span>
                   <span>{selectedCommit.rel_time}</span>
                   {selectedCommit.refs && (
-                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-sky-300">
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
                       {selectedCommit.refs}
                     </span>
                   )}
@@ -284,8 +577,7 @@ export const HistoryPane: React.FC<Props> = ({
         )}
 
         <div className="flex min-h-0 flex-1 gap-2">
-          {/* Column 2: Changed files in this commit */}
-          <div className="flex w-64 shrink-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40">
+          <div className="flex w-60 shrink-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40">
             <div className="shrink-0 border-b border-zinc-800 px-3 py-1.5 text-[11px] font-medium text-zinc-300">
               {detail?.files.length ?? 0} changed file
               {(detail?.files.length ?? 0) === 1 ? "" : "s"}
@@ -306,7 +598,7 @@ export const HistoryPane: React.FC<Props> = ({
                       setFullDiff(false);
                     }}
                     className={`flex w-full items-center justify-between gap-2 border-b border-zinc-800/40 px-2.5 py-1.5 text-left text-[11px] transition ${
-                      active ? "bg-sky-600/20 text-white" : "hover:bg-zinc-800/50 text-zinc-300"
+                      active ? "bg-sky-600/20 text-white" : "text-zinc-300 hover:bg-zinc-800/50"
                     }`}
                     title={f.path}
                   >
@@ -324,7 +616,6 @@ export const HistoryPane: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Column 3: Per-file DiffViewer with Split/Unified toggle */}
           <div className="min-w-0 flex-1">
             {diffError ? (
               <div className="flex h-full items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-300">
@@ -344,6 +635,8 @@ export const HistoryPane: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
     </div>
   );
 };

@@ -425,6 +425,37 @@ async fn reset_to_ref(
 }
 
 #[tauri::command]
+async fn list_commits_graph(
+    path: String,
+    all_refs: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<git_ops::CommitItem>, String> {
+    bg(move || {
+        git_ops::get_commits_graph(
+            std::path::Path::new(&path),
+            all_refs.unwrap_or(false),
+            limit.unwrap_or(100),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn apply_hunk_patch(
+    path: String,
+    patch: String,
+    cached: bool,
+    reverse: bool,
+) -> Result<String, String> {
+    bg_res(move || git_ops::apply_hunk_patch(&path, &patch, cached, reverse)).await
+}
+
+#[tauri::command]
+async fn stash_diff(path: String, idx: usize) -> Result<DiffResult, String> {
+    bg(move || git_ops::get_stash_diff(&path, idx)).await
+}
+
+#[tauri::command]
 async fn cherry_pick(path: String, hash: String) -> Result<String, String> {
     bg_res(move || git_ops::run_git_checked(&path, &["cherry-pick", hash.trim()])).await
 }
@@ -749,6 +780,9 @@ pub fn run() {
             push_tag,
             create_pr,
             reset_to_ref,
+            list_commits_graph,
+            apply_hunk_patch,
+            stash_diff,
             cherry_pick,
             abort_cherry_pick,
             continue_cherry_pick,
