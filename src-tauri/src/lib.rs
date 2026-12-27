@@ -456,6 +456,80 @@ async fn stash_diff(path: String, idx: usize) -> Result<DiffResult, String> {
 }
 
 #[tauri::command]
+async fn file_blame(path: String, file_path: String) -> Result<Vec<git_ops::BlameLine>, String> {
+    bg_res(move || git_ops::get_file_blame(&path, &file_path)).await
+}
+
+#[tauri::command]
+async fn file_history(path: String, file_path: String) -> Result<Vec<git_ops::CommitItem>, String> {
+    bg(move || git_ops::get_file_history(&path, &file_path)).await
+}
+
+#[tauri::command]
+async fn compare_refs(
+    path: String,
+    base_ref: String,
+    head_ref: String,
+) -> Result<git_ops::CompareResult, String> {
+    bg_res(move || git_ops::compare_refs(&path, &base_ref, &head_ref)).await
+}
+
+#[tauri::command]
+async fn conflict_preflight(path: String, target_branch: String) -> Result<bool, String> {
+    bg_res(move || git_ops::conflict_preflight(&path, &target_branch)).await
+}
+
+#[tauri::command]
+async fn list_worktrees(path: String) -> Result<Vec<git_ops::WorktreeItem>, String> {
+    bg(move || git_ops::list_worktrees(&path)).await
+}
+
+#[tauri::command]
+async fn add_worktree(path: String, dir: String, branch: String) -> Result<String, String> {
+    bg_res(move || {
+        git_ops::run_git_checked(&path, &["worktree", "add", dir.trim(), branch.trim()])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_worktree(path: String, dir: String) -> Result<String, String> {
+    bg_res(move || git_ops::run_git_checked(&path, &["worktree", "remove", dir.trim()])).await
+}
+
+#[tauri::command]
+async fn list_submodules(path: String) -> Result<Vec<git_ops::SubmoduleItem>, String> {
+    bg(move || git_ops::list_submodules(&path)).await
+}
+
+#[tauri::command]
+async fn update_submodules(path: String) -> Result<String, String> {
+    bg_res(move || {
+        git_ops::run_git_checked(&path, &["submodule", "update", "--init", "--recursive"])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pr_checks(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<Vec<git_ops::PrCheckItem>, String> {
+    bg_res(move || git_ops::get_pr_checks(&path, number, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn merge_pr(
+    path: String,
+    number: i64,
+    method: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::merge_pr(&path, number, &method, account.as_deref())).await
+}
+
+#[tauri::command]
 async fn cherry_pick(path: String, hash: String) -> Result<String, String> {
     bg_res(move || git_ops::run_git_checked(&path, &["cherry-pick", hash.trim()])).await
 }
@@ -783,6 +857,17 @@ pub fn run() {
             list_commits_graph,
             apply_hunk_patch,
             stash_diff,
+            file_blame,
+            file_history,
+            compare_refs,
+            conflict_preflight,
+            list_worktrees,
+            add_worktree,
+            remove_worktree,
+            list_submodules,
+            update_submodules,
+            pr_checks,
+            merge_pr,
             cherry_pick,
             abort_cherry_pick,
             continue_cherry_pick,

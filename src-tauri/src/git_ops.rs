@@ -1651,3 +1651,269 @@ mod tests {
         );
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlameLine {
+    pub hash: String,
+    pub author: String,
+    pub date: String,
+    pub line_no: usize,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompareResult {
+    pub ahead: usize,
+    pub behind: usize,
+    pub diff: DiffResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeItem {
+    pub path: String,
+    pub branch: String,
+    pub head: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmoduleItem {
+    pub status: String,
+    pub hash: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrCheckItem {
+    pub name: String,
+    pub state: String,
+    pub conclusion: String,
+    pub link: String,
+}
+
+pub fn get_file_blame(path_str: &str, file_path: &str) -> Result<Vec<BlameLine>, String> {
+    let raw = git_out_raw(
+        Path::new(path_str),
+        &["blame", "--line-porcelain", "--", file_path],
+    )
+    .ok_or_else(|| "Unable to run git blame on this file".to_string())?;
+    let mut lines = Vec::new();
+    let mut cur_hash = String::new();
+    let mut cur_author = String::new();
+    let mut cur_date = String::new();
+    let mut cur_line_no = 0usize;
+
+    for l in raw.lines() {
+        if let Some(content) = l.strip_prefix('\t') {
+            lines.push(BlameLine {
+                hash: cur_hash.clone(),
+                author: cur_author.clone(),
+                date: cur_date.clone(),
+                line_no: cur_line_no,
+                content: content.to_string(),
+            });
+            if lines.len() >= 1000 {
+                break;
+            }
+        } else if let Some(a) = l.strip_prefix("author ") {
+            cur_author = a.to_string();
+        } else if let Some(ts) = l.strip_prefix("author-time ") {
+            if let Ok(epoch) = ts.trim().parse::<u64>() {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(epoch);
+                let days = now.saturating_sub(epoch) / 86_400;
+                cur_date = if days == 0 {
+                    "today".into()
+                } else {
+                    format!("{days}d ago")
+                };
+            }
+        } else if l.len() >= 40 && l.as_bytes().iter().take(40).all(|b| b.is_ascii_hexdigit()) {
+            let mut parts = l.split_whitespace();
+            cur_hash = parts.next().unwrap_or("").to_string();
+            let _orig = parts.next();
+            cur_line_no = parts
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(lines.len() + 1);
+        }
+    }
+    Ok(lines)
+}
+
+pub fn get_file_history(path_str: &str, file_path: &str) -> Vec<CommitItem> {
+    git_out(
+        Path::new(path_str),
+        &[
+            "log",
+            "--follow",
+            "-n",
+            "50",
+            "--pretty=format:%H\t%h\t%P\t%an\t%ar\t%D\t%s",
+            "--",
+            file_path,
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|line| {
+        let mut p = line.splitn(7, '\t');
+        Some(CommitItem {
+            hash: p.next()?.to_string(),
+            short_hash: p.next()?.to_string(),
+            parents: p.next()?.split_whitespace().map(String::from).collect(),
+            author: p.next()?.to_string(),
+            rel_time: p.next()?.to_string(),
+            refs: p.next()?.to_string(),
+            subject: p.next()?.to_string(),
+        })
+    })
+    .collect()
+}
+
+pub fn compare_refs(path_str: &str, base_ref: &str, head_ref: &str) -> Result<CompareResult, String> {
+    let path = Path::new(path_str);
+    let range = format!("{base_ref}...{head_ref}");
+    let (behind, ahead) = match git_out(path, &["rev-list", "--left-right", "--count", &range]) {
+        Some(line) => {
+            let mut p = line.split_whitespace();
+            (
+                p.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0),
+                p.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0),
+            )
+        }
+        None => (0, 0),
+    };
+    let raw = git_out_raw(path, &["diff", &range]).unwrap_or_default();
+    Ok(CompareResult {
+        ahead,
+        behind,
+        diff: build_diff_result(&raw, 800),
+    })
+}
+
+pub fn conflict_preflight(path_str: &str, target_branch: &str) -> Result<bool, String> {
+    let out = silent_cmd("git")
+        .arg("-C")
+        .arg(path_str)
+        .args(["merge-tree", "--write-tree", "HEAD", target_branch])
+        .output()
+        .map_err(|e| format!("merge-tree: {e}"))?;
+    // Exit code 0 = clean merge, 1 = conflicts detected
+    Ok(out.status.success())
+}
+
+pub fn list_worktrees(path_str: &str) -> Vec<WorktreeItem> {
+    let raw = git_out_raw(Path::new(path_str), &["worktree", "list", "--porcelain"])
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    let mut cur_path = String::new();
+    let mut cur_head = String::new();
+    let mut cur_branch = String::new();
+
+    for l in raw.lines() {
+        if let Some(p) = l.strip_prefix("worktree ") {
+            if !cur_path.is_empty() {
+                items.push(WorktreeItem {
+                    path: cur_path.clone(),
+                    branch: cur_branch.clone(),
+                    head: cur_head.clone(),
+                });
+            }
+            cur_path = p.to_string();
+            cur_head.clear();
+            cur_branch.clear();
+        } else if let Some(h) = l.strip_prefix("HEAD ") {
+            cur_head = h.chars().take(7).collect();
+        } else if let Some(b) = l.strip_prefix("branch refs/heads/") {
+            cur_branch = b.to_string();
+        } else if l == "detached" {
+            cur_branch = "(detached)".into();
+        }
+    }
+    if !cur_path.is_empty() {
+        items.push(WorktreeItem {
+            path: cur_path,
+            branch: cur_branch,
+            head: cur_head,
+        });
+    }
+    items
+}
+
+pub fn list_submodules(path_str: &str) -> Vec<SubmoduleItem> {
+    git_out_raw(Path::new(path_str), &["submodule", "status"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let trimmed = l.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let status = l.chars().next().unwrap_or(' ').to_string();
+            let mut parts = trimmed.trim_start_matches(['-', '+', 'U']).split_whitespace();
+            let hash = parts.next()?.chars().take(7).collect();
+            let path = parts.next()?.to_string();
+            Some(SubmoduleItem { status, hash, path })
+        })
+        .collect()
+}
+
+pub fn get_pr_checks(
+    path_str: &str,
+    number: i64,
+    account: Option<&str>,
+) -> Result<Vec<PrCheckItem>, String> {
+    let out = silent_gh_for(account)
+        .args([
+            "pr",
+            "checks",
+            &number.to_string(),
+            "--json",
+            "name,state,conclusion,link",
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr checks: {e}"))?;
+    if !out.status.success() && out.stdout.is_empty() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    Ok(arr
+        .into_iter()
+        .map(|v| PrCheckItem {
+            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            state: v.get("state").and_then(Value::as_str).unwrap_or("").to_string(),
+            conclusion: v
+                .get("conclusion")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            link: v.get("link").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+        .collect())
+}
+
+pub fn merge_pr(
+    path_str: &str,
+    number: i64,
+    method: &str,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let flag = match method {
+        "squash" => "--squash",
+        "rebase" => "--rebase",
+        _ => "--merge",
+    };
+    let out = silent_gh_for(account)
+        .args(["pr", "merge", &number.to_string(), flag])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr merge: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Merged PR #{number} ({method})"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}

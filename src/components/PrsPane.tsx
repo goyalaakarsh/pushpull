@@ -249,6 +249,63 @@ export const PrsPane: React.FC<Props> = ({
                   >
                     <GitBranch size={10} /> Checkout PR
                   </button>
+                  {selectedPr.state === "OPEN" && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          const msg = await invoke<string>("merge_pr", {
+                            path: repo.path,
+                            number: selectedPr.number,
+                            method: "squash",
+                            account: account ?? null,
+                          });
+                          notify(msg);
+                          await onRefresh();
+                        } catch (err) {
+                          notify(`Merge PR failed: ${String(err)}`);
+                        }
+                      }}
+                      className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-500"
+                      title="Squash & merge this PR on GitHub"
+                    >
+                      Squash Merge
+                    </button>
+                  )}
+                  <button
+                    onClick={async () => {
+                      try {
+                        const checks = await invoke<
+                          { name: string; state: string; conclusion: string }[]
+                        >("pr_checks", {
+                          path: repo.path,
+                          number: selectedPr.number,
+                          account: account ?? null,
+                        });
+                        if (checks.length === 0) {
+                          notify(`PR #${selectedPr.number}: no CI checks reported`);
+                        } else {
+                          const ok = checks.filter(
+                            (c) => c.conclusion === "SUCCESS" || c.state === "SUCCESS"
+                          ).length;
+                          const fail = checks.filter(
+                            (c) =>
+                              c.conclusion === "FAILURE" ||
+                              c.conclusion === "ERROR" ||
+                              c.state === "FAILURE"
+                          ).length;
+                          notify(
+                            `PR #${selectedPr.number} checks: ${ok} passed, ${fail} failed (${checks.length} total)`
+                          );
+                        }
+                      } catch (err) {
+                        notify(`Checks: ${String(err)}`);
+                      }
+                    }}
+                    className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                    title="Check GitHub Actions CI status"
+                  >
+                    CI Checks
+                  </button>
                   <button
                     onClick={() =>
                       invoke("open_external", {

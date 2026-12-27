@@ -4,6 +4,8 @@ import { Download, ExternalLink, X } from "lucide-react";
 import { BranchesPane } from "./components/BranchesPane";
 import { BulkModal } from "./components/BulkModal";
 import { ChangesPane } from "./components/ChangesPane";
+import { CommandLogDrawer, type CmdLogEntry } from "./components/CommandLogDrawer";
+import { CompareModal } from "./components/CompareModal";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { HistoryPane } from "./components/HistoryPane";
 import { PrsPane } from "./components/PrsPane";
@@ -103,6 +105,13 @@ export default function App() {
   // Modals
   const [showSettings, setShowSettings] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
+  const [showCompare, setShowCompare] = useState(false);
+  const [showCmdLog, setShowCmdLog] = useState(false);
+  const [cmdLog, setCmdLog] = useState<CmdLogEntry[]>([]);
+  const logCmd = useCallback((cmd: string, ok: boolean, output: string) => {
+    const ts = new Date().toLocaleTimeString([], { hour12: false });
+    setCmdLog((prev) => [{ ts, cmd, ok, output }, ...prev].slice(0, 80));
+  }, []);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newRepoName, setNewRepoName] = useState("");
   const [newRepoDesc, setNewRepoDesc] = useState("");
@@ -626,6 +635,7 @@ export default function App() {
         action,
         account: resolveAccountForRepo(repoObj),
       });
+      logCmd(`git ${action}`, true, msg);
       notify(msg);
       if (action === "fetch") {
         setLastFetchedMap((prev) => {
@@ -916,8 +926,28 @@ export default function App() {
                 </button>
               )}
             </div>
-            <div className="px-3 font-mono text-[10px] text-zinc-500">
-              {selectedLocal.path}
+            <div className="flex items-center gap-2 px-3">
+              <button
+                onClick={() => setShowCompare(true)}
+                className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Compare any two branches (A…B)"
+              >
+                Compare
+              </button>
+              <button
+                onClick={() => setShowCmdLog((v) => !v)}
+                className={`rounded border px-2 py-0.5 text-[10px] ${
+                  showCmdLog
+                    ? "border-sky-500/40 bg-sky-600/20 text-sky-300"
+                    : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                }`}
+                title="Toggle Git Command Log drawer"
+              >
+                Log{cmdLog.length > 0 ? ` (${cmdLog.length})` : ""}
+              </button>
+              <span className="font-mono text-[10px] text-zinc-500">
+                {selectedLocal.path}
+              </span>
             </div>
           </div>
 
@@ -1140,6 +1170,27 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      <CommandLogDrawer
+        open={showCmdLog}
+        entries={cmdLog}
+        onClear={() => setCmdLog([])}
+        onClose={() => setShowCmdLog(false)}
+      />
+
+      {selectedLocal && (
+        <CompareModal
+          open={showCompare}
+          onClose={() => setShowCompare(false)}
+          repoPath={selectedLocal.path}
+          currentBranch={selectedLocal.branch}
+          branches={[
+            ...(detail?.local_branches ?? []),
+            ...(detail?.remote_branches ?? []).filter((b) => b.includes("/")),
+          ]}
+          wrap={cfg.diff_wrap}
+        />
       )}
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />

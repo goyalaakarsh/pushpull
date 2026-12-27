@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { DiffViewer } from "./DiffViewer";
+import { FileBlameModal } from "./FileBlameModal";
 import type { ConfirmState, DiffResult, LocalRepo, StatusFile } from "../types";
 
 interface Props {
@@ -82,6 +83,7 @@ export const ChangesPane: React.FC<Props> = ({
 }) => {
   const [fileFilter, setFileFilter] = useState("");
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [blameFile, setBlameFile] = useState<string | null>(null);
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
@@ -152,6 +154,11 @@ export const ChangesPane: React.FC<Props> = ({
                   navigator.clipboard.writeText(f.path);
                   notify(`Copied ${f.path}`);
                 },
+              },
+              {
+                label: "Blame & File History",
+                disabled: f.untracked,
+                onClick: () => setBlameFile(f.path),
               },
               {
                 label: "Open in VS Code",
@@ -641,30 +648,41 @@ export const ChangesPane: React.FC<Props> = ({
                     : undefined
                 }
                 headerExtra={
-                  canToggleStaged && (
-                    <div className="flex overflow-hidden rounded border border-zinc-700 text-[10px]">
+                  <div className="flex items-center gap-1.5">
+                    {selectedFile && !selectedFile.untracked && (
                       <button
-                        onClick={() => onDiffModeChange("staged")}
-                        className={`px-2 py-0.5 ${
-                          diffMode === "staged"
-                            ? "bg-sky-600 text-white"
-                            : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-                        }`}
+                        onClick={() => setBlameFile(selectedFile.path)}
+                        className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700 hover:text-white"
+                        title="Open Blame & File History"
                       >
-                        Staged
+                        Blame
                       </button>
-                      <button
-                        onClick={() => onDiffModeChange("working")}
-                        className={`px-2 py-0.5 ${
-                          diffMode === "working"
-                            ? "bg-sky-600 text-white"
-                            : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        Working
-                      </button>
-                    </div>
-                  )
+                    )}
+                    {canToggleStaged && (
+                      <div className="flex overflow-hidden rounded border border-zinc-700 text-[10px]">
+                        <button
+                          onClick={() => onDiffModeChange("staged")}
+                          className={`px-2 py-0.5 ${
+                            diffMode === "staged"
+                              ? "bg-sky-600 text-white"
+                              : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          Staged
+                        </button>
+                        <button
+                          onClick={() => onDiffModeChange("working")}
+                          className={`px-2 py-0.5 ${
+                            diffMode === "working"
+                              ? "bg-sky-600 text-white"
+                              : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          Working
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 }
               />
             </div>
@@ -672,6 +690,12 @@ export const ChangesPane: React.FC<Props> = ({
         </div>
       </div>
       <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
+      <FileBlameModal
+        open={Boolean(blameFile)}
+        onClose={() => setBlameFile(null)}
+        repoPath={repo.path}
+        filePath={blameFile}
+      />
     </div>
   );
 };
