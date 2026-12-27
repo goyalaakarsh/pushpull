@@ -419,36 +419,63 @@ export default function App() {
   }, []);
 
   const lastBatchAtRef = useRef<number>(0);
+  const batchInFlightRef = useRef<boolean>(false);
   const refreshKnownRepos = useCallback(async (force = false, overridePaths?: string[]) => {
     const paths = overridePaths ?? localReposRef.current.map((r) => r.path);
-    if (paths.length === 0) return;
+    if (paths.length === 0 || batchInFlightRef.current) return;
     const now = Date.now();
     if (!force && now - lastBatchAtRef.current < 800) return;
     lastBatchAtRef.current = now;
+    batchInFlightRef.current = true;
     try {
       const fresh = await invoke<LocalRepo[]>("refresh_repos_batch", { paths });
       if (fresh.length === 0) return;
-      setLocalRepos((prev) => {
-        const freshMap = new Map(fresh.map((r) => [normalizePath(r.path), r]));
-        const merged = prev.map((r) => freshMap.get(normalizePath(r.path)) ?? r);
-        return sortByActivity(merged);
+      const freshMap = new Map(fresh.map((r) => [normalizePath(r.path), r]));
+      let changed = false;
+      const prev = localReposRef.current;
+      const merged = prev.map((r) => {
+        const upd = freshMap.get(normalizePath(r.path));
+        if (!upd) return r;
+        if (
+          upd.dirty_count !== r.dirty_count ||
+          upd.staged_count !== r.staged_count ||
+          upd.ahead !== r.ahead ||
+          upd.behind !== r.behind ||
+          upd.branch !== r.branch ||
+          (upd.last_activity_ts ?? 0) !== (r.last_activity_ts ?? 0)
+        ) {
+          changed = true;
+        }
+        return upd;
       });
-    } catch {
-      /* ignore transient batch error */
+      const sorted = sortByActivity(merged);
+      if (changed) {
+        localReposRef.current = sorted;
+        setLocalRepos(sorted);
+        persistCacheSnapshot(accountsRef.current, sorted, remoteRef.current);
+      }
+    } catch (err) {
+      console.error("refresh_repos_batch failed:", err);
+    } finally {
+      batchInFlightRef.current = false;
     }
-  }, [sortByActivity]);
+  }, [sortByActivity, persistCacheSnapshot]);
   const refreshKnownReposRef = useRef(refreshKnownRepos);
   refreshKnownReposRef.current = refreshKnownRepos;
 
-  // Refresh all known repo badges immediately on open + live 2.5s poll while sidebar dropdown is open
+  // Keep sidebar badges & ordering genuinely real-time:
+  // - 2s live poll while the repo dropdown is open
+  // - 6s background poll while app window is visible (so opening dropdown is instant & fresh!)
   useEffect(() => {
-    if (!repoDropdownOpen) return;
-    refreshKnownRepos(true);
+    const intervalMs = repoDropdownOpen ? 2000 : 6000;
+    if (repoDropdownOpen) {
+      refreshKnownRepos(true);
+    }
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         refreshKnownRepos(true);
       }
-    }, 2500);
+    }, intervalMs);
     return () => window.clearInterval(id);
   }, [repoDropdownOpen, refreshKnownRepos]);
 
