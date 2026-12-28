@@ -151,6 +151,9 @@ export default function App() {
   const [commitSummary, setCommitSummary] = useState("");
   const [commitDesc, setCommitDesc] = useState("");
   const [commitAmend, setCommitAmend] = useState(false);
+  const [commitNoVerify, setCommitNoVerify] = useState(false);
+  const [commitSign, setCommitSign] = useState(false);
+  const [openRepoPaths, setOpenRepoPaths] = useState<string[]>([]);
 
   // Modals & UI density
   const [compact, setCompact] = useState<boolean>(() => {
@@ -1004,6 +1007,8 @@ export default function App() {
         summary: commitSummary,
         description: commitDesc || null,
         amend: commitAmend,
+        noVerify: commitNoVerify,
+        sign: commitSign,
         pushAfter,
         account: resolveAccountForRepo(selectedLocal),
       });
@@ -1011,6 +1016,8 @@ export default function App() {
       setCommitSummary("");
       setCommitDesc("");
       setCommitAmend(false);
+      setCommitNoVerify(false);
+      setCommitSign(false);
       setExcludedPaths(new Set());
       await refreshOne(selectedLocal.path);
     } catch (err) {
@@ -1049,6 +1056,9 @@ export default function App() {
     (path: string) => {
       setSelectedRemote(null);
       setSelectedLocalPath(path);
+      setOpenRepoPaths((prev) =>
+        prev.includes(path) ? prev : [...prev.slice(-4), path]
+      );
       if (view === "prs") setView("changes");
       persistConfig({ ...cfg, last_selected_path: path });
     },
@@ -1379,6 +1389,45 @@ export default function App() {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
+          {/* Multi-repo quick tabs (only shown when 2+ repos are open) */}
+          {openRepoPaths.length > 1 && (
+            <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px]">
+              {openRepoPaths.map((p) => {
+                const r = localRepos.find((x) => x.path === p);
+                if (!r) return null;
+                const active = p === selectedLocal.path;
+                return (
+                  <div
+                    key={p}
+                    className={`group flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-0.5 transition ${
+                      active
+                        ? "border-sky-500/40 bg-sky-600/15 font-medium text-zinc-100"
+                        : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <button
+                      onClick={() => selectLocal(p)}
+                      className="flex items-center gap-1.5"
+                    >
+                      {r.dirty_count > 0 && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                      )}
+                      <span>{r.name}</span>
+                    </button>
+                    <button
+                      onClick={() =>
+                        setOpenRepoPaths((prev) => prev.filter((x) => x !== p))
+                      }
+                      aria-label={`Close ${r.name} tab`}
+                      className="ml-0.5 text-zinc-500 opacity-60 hover:text-zinc-100 hover:opacity-100"
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {/* GitHub Desktop-style Changes | History tab strip */}
           <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/50 text-xs">
             <div className="flex">
@@ -1535,6 +1584,10 @@ export default function App() {
                 onCommitDescChange={setCommitDesc}
                 commitAmend={commitAmend}
                 onCommitAmendChange={setCommitAmend}
+                commitNoVerify={commitNoVerify}
+                onCommitNoVerifyChange={setCommitNoVerify}
+                commitSign={commitSign}
+                onCommitSignChange={setCommitSign}
                 committing={committing}
                 committingPush={committingPush}
                 onCommit={handleCommit}
@@ -1568,6 +1621,9 @@ export default function App() {
                   onLoadFullDiff={() => setCommitDiffFull(true)}
                   onRefresh={() => refreshOne(selectedLocal.path)}
                   onOpenCompare={() => setShowCompare(true)}
+                  dirtyCount={detail?.files.length ?? 0}
+                  stagedCount={(detail?.files ?? []).filter((f) => f.staged).length}
+                  onJumpToChanges={() => setView("changes")}
                   compact={compact}
                   notify={notify}
                   askConfirm={setConfirmState}

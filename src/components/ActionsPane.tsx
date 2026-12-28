@@ -3,10 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   Loader2,
   PlayCircle,
   RefreshCw,
+  RotateCcw,
+  Square,
   XCircle,
 } from "lucide-react";
 import type { LocalRepo } from "../types";
@@ -35,6 +38,7 @@ export const ActionsPane: React.FC<Props> = ({ repo, account, notify }) => {
   const [selected, setSelected] = useState<WorkflowRunItem | null>(null);
   const [logText, setLogText] = useState<string | null>(null);
   const [loadingLog, setLoadingLog] = useState(false);
+  const [runBusy, setRunBusy] = useState(false);
 
   const loadRuns = () => {
     setLoading(true);
@@ -164,14 +168,80 @@ export const ActionsPane: React.FC<Props> = ({ repo, account, notify }) => {
                       {selected.conclusion || selected.status}
                     </span>
                   </div>
-                  <button
-                    onClick={() =>
-                      invoke("open_external", { target: selected.url, kind: "browser" })
-                    }
-                    className="flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10.5px] text-zinc-200 hover:bg-zinc-800"
-                  >
-                    <ExternalLink size={11} /> View on GitHub
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {(selected.conclusion.toLowerCase() === "failure" ||
+                      selected.conclusion.toLowerCase() === "cancelled") && (
+                      <button
+                        disabled={runBusy}
+                        onClick={async () => {
+                          setRunBusy(true);
+                          try {
+                            notify(
+                              await invoke<string>("rerun_workflow_run", {
+                                path: repo.path,
+                                runId: selected.database_id,
+                                failedOnly: true,
+                                account: account ?? null,
+                              })
+                            );
+                            loadRuns();
+                          } catch (err) {
+                            notify(`Rerun failed: ${String(err)}`);
+                          } finally {
+                            setRunBusy(false);
+                          }
+                        }}
+                        className="flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[10.5px] font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                      >
+                        <RotateCcw size={11} /> Retry Failed
+                      </button>
+                    )}
+                    {(selected.status.toLowerCase() === "in_progress" ||
+                      selected.status.toLowerCase() === "queued") && (
+                      <button
+                        disabled={runBusy}
+                        onClick={async () => {
+                          setRunBusy(true);
+                          try {
+                            notify(
+                              await invoke<string>("cancel_workflow_run", {
+                                path: repo.path,
+                                runId: selected.database_id,
+                                account: account ?? null,
+                              })
+                            );
+                            loadRuns();
+                          } catch (err) {
+                            notify(`Cancel failed: ${String(err)}`);
+                          } finally {
+                            setRunBusy(false);
+                          }
+                        }}
+                        className="flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/60 px-2.5 py-1 text-[10.5px] font-medium text-rose-300 hover:bg-rose-900/60 disabled:opacity-50"
+                      >
+                        <Square size={10} /> Cancel
+                      </button>
+                    )}
+                    {logText && (
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(logText);
+                          notify("Copied CI log");
+                        }}
+                        className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-[10.5px] text-zinc-200 hover:bg-zinc-800"
+                      >
+                        <Copy size={11} /> Copy Log
+                      </button>
+                    )}
+                    <button
+                      onClick={() =>
+                        invoke("open_external", { target: selected.url, kind: "browser" })
+                      }
+                      className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10.5px] text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <ExternalLink size={11} /> GitHub
+                    </button>
+                  </div>
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto p-4">
                   {loadingLog ? (

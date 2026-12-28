@@ -236,6 +236,90 @@ export const DiffViewer: React.FC<Props> = ({
     return header;
   }, [lines]);
 
+  const [selectedLines, setSelectedLines] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    setSelectedLines(new Set());
+  }, [diff?.text, title]);
+
+  const toggleLineSelect = useCallback((idx: number) => {
+    setSelectedLines((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  }, []);
+
+  const buildSelectedLinesPatch = useCallback(
+    (reverse: boolean): string | null => {
+      if (selectedLines.size === 0) return null;
+      const outHunks: string[] = [];
+      let i = 0;
+      while (i < lines.length) {
+        if (!lines[i].startsWith("@@")) {
+          i++;
+          continue;
+        }
+        const m = lines[i].match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+        const oldStart = m ? parseInt(m[1], 10) : 1;
+        const newStart = m ? parseInt(m[2], 10) : 1;
+        const tail = m ? m[3] : "";
+        let j = i + 1;
+        let hasSelected = false;
+        const rawBody: { idx: number; line: string }[] = [];
+        while (j < lines.length && !lines[j].startsWith("@@") && !lines[j].startsWith("diff ")) {
+          if (selectedLines.has(j)) hasSelected = true;
+          rawBody.push({ idx: j, line: lines[j] });
+          j++;
+        }
+        if (hasSelected) {
+          let oldCount = 0;
+          let newCount = 0;
+          const hunkBody: string[] = [];
+          for (const item of rawBody) {
+            const l = item.line;
+            const isAdd = l.startsWith("+") && !l.startsWith("+++");
+            const isDel = l.startsWith("-") && !l.startsWith("---");
+            const sel = selectedLines.has(item.idx);
+            if (isAdd) {
+              if (sel) {
+                hunkBody.push(l);
+                newCount++;
+              } else if (reverse) {
+                hunkBody.push(" " + l.slice(1));
+                oldCount++;
+                newCount++;
+              }
+            } else if (isDel) {
+              if (sel) {
+                hunkBody.push(l);
+                oldCount++;
+              } else if (!reverse) {
+                hunkBody.push(" " + l.slice(1));
+                oldCount++;
+                newCount++;
+              }
+            } else {
+              hunkBody.push(l);
+              oldCount++;
+              newCount++;
+            }
+          }
+          if (hunkBody.length > 0) {
+            outHunks.push(
+              `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${tail}\n${hunkBody.join("\n")}`
+            );
+          }
+        }
+        i = j;
+      }
+      if (outHunks.length === 0) return null;
+      return [...fileHeader, ...outHunks].join("\n") + "\n";
+    },
+    [lines, selectedLines, fileHeader]
+  );
+
   const buildHunkPatch = useCallback(
     (hunkStartIdx: number): string => {
       const body: string[] = [lines[hunkStartIdx]];
@@ -356,6 +440,58 @@ export const DiffViewer: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Line-level selection action bar */}
+      {onApplyHunk && hunkMode && selectedLines.size > 0 && (
+        <div className="flex shrink-0 items-center justify-between border-b border-sky-500/30 bg-sky-600/10 px-3 py-1 text-[11px]">
+          <span className="font-medium text-sky-300">
+            {selectedLines.size} line{selectedLines.size === 1 ? "" : "s"} selected
+          </span>
+          <div className="flex items-center gap-1.5">
+            {hunkMode === "working" ? (
+              <>
+                <button
+                  onClick={() => {
+                    const p = buildSelectedLinesPatch(false);
+                    if (p) onApplyHunk(p, false);
+                    setSelectedLines(new Set());
+                  }}
+                  className="rounded bg-emerald-600 px-2.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-500"
+                >
+                  Stage {selectedLines.size} line{selectedLines.size === 1 ? "" : "s"}
+                </button>
+                <button
+                  onClick={() => {
+                    const p = buildSelectedLinesPatch(true);
+                    if (p) onApplyHunk(p, true);
+                    setSelectedLines(new Set());
+                  }}
+                  className="rounded bg-rose-600/80 px-2.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-rose-500"
+                >
+                  Discard {selectedLines.size} line{selectedLines.size === 1 ? "" : "s"}
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => {
+                  const p = buildSelectedLinesPatch(true);
+                  if (p) onApplyHunk(p, true);
+                  setSelectedLines(new Set());
+                }}
+                className="rounded bg-zinc-700 px-2.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-zinc-600"
+              >
+                Unstage {selectedLines.size} line{selectedLines.size === 1 ? "" : "s"}
+              </button>
+            )}
+            <button
+              onClick={() => setSelectedLines(new Set())}
+              className="rounded px-1.5 py-0.5 text-[10.5px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Truncation Banner */}
       {diff.truncated && (
         <div className="flex shrink-0 items-center justify-between border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-300">
@@ -405,13 +541,13 @@ export const DiffViewer: React.FC<Props> = ({
                 row.leftKind === "del"
                   ? "bg-rose-500/12 text-rose-300"
                   : row.leftKind === "empty"
-                  ? "bg-zinc-900/35 text-zinc-700"
+                  ? "pp-diff-hatch text-zinc-700"
                   : "text-zinc-300";
               const rightCls =
                 row.rightKind === "add"
                   ? "bg-emerald-500/12 text-emerald-300"
                   : row.rightKind === "empty"
-                  ? "bg-zinc-900/35 text-zinc-700"
+                  ? "pp-diff-hatch text-zinc-700"
                   : "text-zinc-300";
               return (
                 <div
@@ -490,16 +626,29 @@ export const DiffViewer: React.FC<Props> = ({
               ) {
                 cls = "text-zinc-500 font-semibold";
               }
+              const isChangedLine =
+                (line.startsWith("+") && !line.startsWith("+++")) ||
+                (line.startsWith("-") && !line.startsWith("---"));
+              const isSelected = selectedLines.has(i);
               return (
                 <div
                   key={i}
-                  className={`flex min-w-0 items-center ${cls}`}
+                  onClick={
+                    onApplyHunk && hunkMode && isChangedLine
+                      ? () => toggleLineSelect(i)
+                      : undefined
+                  }
+                  className={`flex min-w-0 items-center ${cls} ${
+                    onApplyHunk && hunkMode && isChangedLine ? "cursor-pointer" : ""
+                  } ${isSelected ? "ring-1 ring-inset ring-sky-500/70" : ""}`}
                   style={useVirtual ? { height: ROW_HEIGHT } : undefined}
                 >
                   <span
-                    className={`w-11 shrink-0 select-none border-r border-zinc-800/60 px-2 text-right text-[10px] ${numCls}`}
+                    className={`w-11 shrink-0 select-none border-r border-zinc-800/60 px-2 text-right text-[10px] ${
+                      isSelected ? "bg-sky-600/40 font-bold text-white" : numCls
+                    }`}
                   >
-                    {i + 1}
+                    {isSelected ? "✓" : i + 1}
                   </span>
                   <span
                     className={`min-w-0 flex-1 pl-3 pr-4 ${

@@ -33,6 +33,9 @@ interface Props {
   onLoadFullDiff: () => void;
   onRefresh: () => Promise<void>;
   onOpenCompare?: () => void;
+  dirtyCount?: number;
+  stagedCount?: number;
+  onJumpToChanges?: () => void;
   compact?: boolean;
   notify: (msg: string) => void;
   askConfirm: (c: ConfirmState) => void;
@@ -127,6 +130,9 @@ export const HistoryPane: React.FC<Props> = ({
   onToggleWrap,
   onRefresh,
   onOpenCompare,
+  dirtyCount = 0,
+  stagedCount = 0,
+  onJumpToChanges,
   compact = false,
   notify,
   askConfirm,
@@ -619,6 +625,23 @@ export const HistoryPane: React.FC<Props> = ({
           style={{ contain: "layout style" }}
           className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40"
         >
+          {dirtyCount > 0 && onJumpToChanges && (
+            <button
+              onClick={onJumpToChanges}
+              className="flex w-full items-center gap-2 border-b border-zinc-800 bg-sky-600/10 px-3 py-2 text-left text-xs transition hover:bg-sky-600/20"
+            >
+              <span className="rounded bg-sky-600 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white">
+                WIP
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium text-zinc-100">
+                Working directory
+              </span>
+              <span className="shrink-0 text-[10px] text-amber-300">
+                {stagedCount > 0 ? `${stagedCount} staged · ` : ""}
+                {dirtyCount} changed
+              </span>
+            </button>
+          )}
           {graphStart > 0 && <div style={{ height: graphStart * GRAPH_ROW_H }} />}
           {visibleGraphRows.map((row) => {
             const c = row.commit;

@@ -181,6 +181,29 @@ body {
   color: var(--color-zinc-100);
 }
 
+/* Gitilla-style diagonal hatch for empty opposing slots in split diff */
+.pp-diff-hatch {
+  background-color: rgba(15, 16, 15, 0.5);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 4px,
+    transparent 4px,
+    transparent 10px
+  );
+}
+
+html[data-theme="light"] .pp-diff-hatch {
+  background-color: #f3f5f3;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(0, 0, 0, 0.04) 0px,
+    rgba(0, 0, 0, 0.04) 4px,
+    transparent 4px,
+    transparent 10px
+  );
+}
+
 *,
 *::before,
 *::after {

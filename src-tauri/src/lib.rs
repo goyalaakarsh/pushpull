@@ -859,6 +859,28 @@ async fn get_run_failed_log(
 }
 
 #[tauri::command]
+async fn rerun_workflow_run(
+    path: String,
+    run_id: i64,
+    failed_only: bool,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || {
+        git_ops::rerun_workflow_run(&path, run_id, failed_only, account.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cancel_workflow_run(
+    path: String,
+    run_id: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::cancel_workflow_run(&path, run_id, account.as_deref())).await
+}
+
+#[tauri::command]
 async fn stash_list_detailed(path: String) -> Result<Vec<git_ops::StashItem>, String> {
     bg(move || git_ops::stash_list_detailed(&path)).await
 }
@@ -1047,6 +1069,8 @@ async fn commit_changes(
     summary: String,
     description: Option<String>,
     amend: Option<bool>,
+    no_verify: Option<bool>,
+    sign: Option<bool>,
     push_after: bool,
     account: Option<String>,
 ) -> Result<String, String> {
@@ -1059,6 +1083,12 @@ async fn commit_changes(
         let mut args = vec!["commit"];
         if is_amend {
             args.push("--amend");
+        }
+        if no_verify.unwrap_or(false) {
+            args.push("--no-verify");
+        }
+        if sign.unwrap_or(false) {
+            args.push("-S");
         }
         args.push("-m");
         args.push(sum);
@@ -1335,6 +1365,8 @@ pub fn run() {
             reopen_issue,
             list_workflow_runs,
             get_run_failed_log,
+            rerun_workflow_run,
+            cancel_workflow_run,
             stash_list_detailed,
             stash_apply_at,
             stash_pop_at,

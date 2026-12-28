@@ -2994,6 +2994,49 @@ pub fn get_run_failed_log(
     Ok(txt)
 }
 
+pub fn rerun_workflow_run(
+    path_str: &str,
+    run_id: i64,
+    failed_only: bool,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let id = run_id.to_string();
+    let mut args = vec!["run", "rerun", &id];
+    if failed_only {
+        args.push("--failed");
+    }
+    let out = silent_gh_for(account)
+        .args(&args)
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh run rerun: {e}"))?;
+    if out.status.success() {
+        Ok(format!(
+            "Triggered rerun for run #{run_id}{}",
+            if failed_only { " (failed jobs)" } else { "" }
+        ))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn cancel_workflow_run(
+    path_str: &str,
+    run_id: i64,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["run", "cancel", &run_id.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh run cancel: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Cancelled run #{run_id}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StashItem {
     pub index: usize,

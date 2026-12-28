@@ -77,6 +77,7 @@ export const ConflictResolverModal: React.FC<Props> = ({
   const [resultText, setResultText] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,20 +102,29 @@ export const ConflictResolverModal: React.FC<Props> = ({
 
   const hunks = useMemo(() => parseConflictHunks(resultText), [resultText]);
 
-  const applyChoice = (hunk: ConflictHunk, choice: "ours" | "theirs" | "both") => {
+  const applyChoice = (
+    hunk: ConflictHunk,
+    choice: "ours" | "theirs" | "both" | "neither"
+  ) => {
     const lines = resultText.split("\n");
     const replacement =
       choice === "ours"
         ? hunk.ours
         : choice === "theirs"
         ? hunk.theirs
+        : choice === "neither"
+        ? ""
         : `${hunk.ours}${hunk.ours && hunk.theirs ? "\n" : ""}${hunk.theirs}`;
-    const next = [
-      ...lines.slice(0, hunk.startLine),
-      replacement,
-      ...lines.slice(hunk.endLine + 1),
-    ].join("\n");
+    const next =
+      choice === "neither"
+        ? [...lines.slice(0, hunk.startLine), ...lines.slice(hunk.endLine + 1)].join("\n")
+        : [
+            ...lines.slice(0, hunk.startLine),
+            replacement,
+            ...lines.slice(hunk.endLine + 1),
+          ].join("\n");
     setResultText(next);
+    setActiveIdx(0);
   };
 
   const applyAll = (choice: "ours" | "theirs") => {
@@ -171,8 +181,24 @@ export const ConflictResolverModal: React.FC<Props> = ({
             >
               {hunks.length === 0
                 ? "0 conflicts remaining"
-                : `${hunks.length} conflict${hunks.length === 1 ? "" : "s"} remaining`}
+                : `Conflict ${Math.min(activeIdx + 1, hunks.length)} of ${hunks.length}`}
             </span>
+            {hunks.length > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setActiveIdx((i) => (i <= 0 ? hunks.length - 1 : i - 1))}
+                  className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                >
+                  Prev
+                </button>
+                <button
+                  onClick={() => setActiveIdx((i) => (i + 1) % hunks.length)}
+                  className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-amber-500/25"
+                >
+                  Next open
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {hunks.length > 0 && (
@@ -221,35 +247,46 @@ export const ConflictResolverModal: React.FC<Props> = ({
           <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
             {/* Top: Per-hunk quick actions */}
             {hunks.length > 0 && (
-              <div className="flex max-h-40 shrink-0 flex-col gap-1.5 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/50 p-2">
-                {hunks.map((h) => (
+              <div className="flex max-h-44 shrink-0 flex-col gap-1.5 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/50 p-2">
+                {hunks.map((h, idx) => (
                   <div
                     key={h.id}
-                    className="flex items-center justify-between gap-2 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px]"
+                    onClick={() => setActiveIdx(idx)}
+                    className={`flex cursor-pointer items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px] transition ${
+                      idx === activeIdx
+                        ? "border-amber-500/50 bg-amber-500/10"
+                        : "border-zinc-800 bg-zinc-950"
+                    }`}
                   >
                     <span className="truncate font-mono text-zinc-400">
-                      Hunk #{h.id + 1} (lines {h.startLine + 1}–{h.endLine + 1}) ·{" "}
+                      Conflict #{idx + 1} (lines {h.startLine + 1}–{h.endLine + 1}) ·{" "}
                       <span className="text-emerald-300">{h.oursLabel}</span> vs{" "}
                       <span className="text-sky-300">{h.theirsLabel}</span>
                     </span>
                     <div className="flex shrink-0 items-center gap-1">
                       <button
-                        onClick={() => applyChoice(h, "ours")}
+                        onClick={(e) => { e.stopPropagation(); applyChoice(h, "ours"); }}
                         className="rounded bg-emerald-600/20 px-2 py-0.5 text-[10px] font-medium text-emerald-300 hover:bg-emerald-600/35"
                       >
-                        Accept Ours
+                        Take A
                       </button>
                       <button
-                        onClick={() => applyChoice(h, "theirs")}
+                        onClick={(e) => { e.stopPropagation(); applyChoice(h, "theirs"); }}
                         className="rounded bg-sky-600/20 px-2 py-0.5 text-[10px] font-medium text-sky-300 hover:bg-sky-600/35"
                       >
-                        Accept Theirs
+                        Take B
                       </button>
                       <button
-                        onClick={() => applyChoice(h, "both")}
+                        onClick={(e) => { e.stopPropagation(); applyChoice(h, "both"); }}
                         className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-200 hover:bg-zinc-700"
                       >
-                        Accept Both
+                        Both
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); applyChoice(h, "neither"); }}
+                        className="rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-300 hover:bg-rose-500/30"
+                      >
+                        Neither
                       </button>
                     </div>
                   </div>

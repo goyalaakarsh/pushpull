@@ -8,6 +8,7 @@ import {
   GitMerge,
   Loader2,
   Search,
+  Sparkles,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -49,6 +50,10 @@ interface Props {
   onCommitDescChange: (v: string) => void;
   commitAmend: boolean;
   onCommitAmendChange: (v: boolean) => void;
+  commitNoVerify?: boolean;
+  onCommitNoVerifyChange?: (v: boolean) => void;
+  commitSign?: boolean;
+  onCommitSignChange?: (v: boolean) => void;
   committing?: boolean;
   committingPush?: boolean;
   onCommit: (pushAfter: boolean) => void;
@@ -96,6 +101,10 @@ export const ChangesPane: React.FC<Props> = ({
   onCommitDescChange,
   commitAmend,
   onCommitAmendChange,
+  commitNoVerify = false,
+  onCommitNoVerifyChange,
+  commitSign = false,
+  onCommitSignChange,
   committing = false,
   committingPush = false,
   onCommit,
@@ -632,22 +641,81 @@ export const ChangesPane: React.FC<Props> = ({
               placeholder="Description"
               className="resize-none rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
             />
-            <div className="flex items-center justify-between text-[10px] text-zinc-400">
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={commitAmend}
-                  onChange={(e) => onCommitAmendChange(e.target.checked)}
-                />
-                Amend last
-              </label>
-              <button
-                onClick={() => safeInvoke("undo_last_commit", { path: repo.path })}
-                className="flex items-center gap-1 hover:text-zinc-100"
-                title="Undo last commit (safe on initial commit)"
-              >
-                <Undo2 size={10} /> Undo last
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-400">
+              <div className="flex items-center gap-2.5">
+                <label className="flex cursor-pointer items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={commitAmend}
+                    onChange={(e) => onCommitAmendChange(e.target.checked)}
+                  />
+                  Amend
+                </label>
+                {onCommitNoVerifyChange && (
+                  <label
+                    className="flex cursor-pointer items-center gap-1"
+                    title="Pass --no-verify to skip Git hooks"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={commitNoVerify}
+                      onChange={(e) => onCommitNoVerifyChange(e.target.checked)}
+                    />
+                    Skip hooks
+                  </label>
+                )}
+                {onCommitSignChange && (
+                  <label
+                    className="flex cursor-pointer items-center gap-1"
+                    title="Sign commit with GPG/SSH (-S)"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={commitSign}
+                      onChange={(e) => onCommitSignChange(e.target.checked)}
+                    />
+                    Signed
+                  </label>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={checkedCount === 0}
+                  onClick={() => {
+                    const picked = allNonConflicted.filter((f) => includedPaths.has(f.path));
+                    if (picked.length === 0) return;
+                    const names = picked.slice(0, 3).map((f) => {
+                      const base = f.path.split("/").pop() ?? f.path;
+                      return base.replace(/\.[^.]+$/, "");
+                    });
+                    const allAdded = picked.every((f) => f.untracked || f.code.includes("A"));
+                    const allDocs = picked.every((f) => /\.(md|txt|rst)$/i.test(f.path));
+                    const allStyle = picked.every((f) => /\.(css|scss)$/i.test(f.path));
+                    const prefix = allDocs
+                      ? "docs"
+                      : allStyle
+                      ? "style"
+                      : allAdded
+                      ? "feat"
+                      : "chore";
+                    const suffix = picked.length > 3 ? ` (+${picked.length - 3} more)` : "";
+                    onCommitSummaryChange(
+                      `${prefix}: update ${names.join(", ")}${suffix}`
+                    );
+                  }}
+                  className="flex items-center gap-0.5 text-sky-400 hover:text-sky-300 disabled:opacity-35"
+                  title="Generate a smart commit summary from selected files"
+                >
+                  <Sparkles size={10} /> Generate
+                </button>
+                <button
+                  onClick={() => safeInvoke("undo_last_commit", { path: repo.path })}
+                  className="flex items-center gap-1 hover:text-zinc-100"
+                  title="Undo last commit (safe on initial commit)"
+                >
+                  <Undo2 size={10} /> Undo
+                </button>
+              </div>
             </div>
             <div className="flex gap-1.5">
               <button
