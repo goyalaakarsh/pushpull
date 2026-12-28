@@ -226,6 +226,8 @@ pub struct CommitItem {
     #[serde(default)]
     pub parents: Vec<String>,
     pub author: String,
+    #[serde(default)]
+    pub email: String,
     pub rel_time: String,
     pub refs: String,
     pub subject: String,
@@ -477,26 +479,88 @@ pub fn create_github_repo(
     name: &str,
     description: &str,
     is_private: bool,
+    local_parent: Option<&str>,
+    init_readme: bool,
+    gitignore_tpl: Option<&str>,
+    license_tpl: Option<&str>,
+    push_after: bool,
 ) -> Result<String, String> {
     let acct = account.trim();
     let repo = name.trim();
     if acct.is_empty() {
-        return Err("No active GitHub account selected. Run `gh auth login` first.".into());
+        return Err("No GitHub account selected. Run `gh auth login` first.".into());
     }
     if repo.is_empty() {
         return Err("Repository name is required".into());
     }
     let vis = if is_private { "--private" } else { "--public" };
     let slug = format!("{acct}/{repo}");
+    let mut args = vec![
+        "repo".to_string(),
+        "create".to_string(),
+        slug.clone(),
+        vis.to_string(),
+        "--description".to_string(),
+        description.to_string(),
+    ];
+    if init_readme && local_parent.is_none() {
+        args.push("--add-readme".into());
+    }
+    if let Some(gi) = gitignore_tpl.map(str::trim).filter(|s| !s.is_empty() && *s != "None") {
+        args.push("--gitignore".into());
+        args.push(gi.into());
+    }
+    if let Some(lic) = license_tpl.map(str::trim).filter(|s| !s.is_empty() && *s != "None") {
+        args.push("--license".into());
+        args.push(lic.into());
+    }
+
     let out = silent_gh_for(Some(acct))
-        .args(["repo", "create", &slug, vis, "--description", description])
+        .args(&args)
         .output()
         .map_err(|e| format!("gh repo create: {e}"))?;
-    if out.status.success() {
-        Ok(format!("Created {slug}"))
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+
+    // Optional local clone / init + first commit + push
+    if let Some(parent_raw) = local_parent.map(str::trim).filter(|s| !s.is_empty()) {
+        let parent = Path::new(parent_raw);
+        let dest = parent.join(repo);
+        if dest.exists() {
+            return Ok(format!("Created {slug} (local folder already exists: {})", dest.display()));
+        }
+        let remote_url = format!("https://github.com/{slug}.git");
+        if init_readme || gitignore_tpl.is_some() || license_tpl.is_some() {
+            let clone_out = silent_gh_for(Some(acct))
+                .args(["repo", "clone", &slug, &dest.to_string_lossy()])
+                .output();
+            if let Ok(o) = clone_out {
+                if o.status.success() {
+                    return Ok(format!("Created & cloned {slug} → {}", dest.display()));
+                }
+            }
+        }
+        fs::create_dir_all(&dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
+        let _ = run_git_checked(&dest.to_string_lossy(), &["init", "-b", "main"]);
+        let _ = run_git_checked(&dest.to_string_lossy(), &["remote", "add", "origin", &remote_url]);
+        if init_readme {
+            let body = if description.trim().is_empty() {
+                format!("# {repo}\n")
+            } else {
+                format!("# {repo}\n\n{}\n", description.trim())
+            };
+            let _ = fs::write(dest.join("README.md"), body);
+            let _ = run_git_checked(&dest.to_string_lossy(), &["add", "README.md"]);
+            let _ = run_git_checked(&dest.to_string_lossy(), &["commit", "-m", "chore: initial commit"]);
+            if push_after {
+                let _ = run_git_for_account(&dest.to_string_lossy(), &["push", "-u", "origin", "main"], Some(acct));
+            }
+        }
+        return Ok(format!("Created {slug} → {}", dest.display()));
+    }
+
+    Ok(format!("Created {slug}"))
 }
 
 pub fn scan_local_roots(
@@ -1299,12 +1363,12 @@ pub fn get_commits_graph(path: &Path, all_refs: bool, limit: usize) -> Vec<Commi
         args.push("--all");
     }
     args.push(&limit_arg);
-    args.push("--pretty=format:%H\t%h\t%P\t%an\t%ar\t%D\t%s");
+    args.push("--pretty=format:%H\t%h\t%P\t%an\t%ae\t%ar\t%D\t%s");
     git_out(path, &args)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| {
-            let mut p = line.splitn(7, '\t');
+            let mut p = line.splitn(8, '\t');
             let hash = p.next()?.to_string();
             let short_hash = p.next()?.to_string();
             let parents_raw = p.next()?;
@@ -1317,6 +1381,7 @@ pub fn get_commits_graph(path: &Path, all_refs: bool, limit: usize) -> Vec<Commi
                 short_hash,
                 parents,
                 author: p.next()?.to_string(),
+                email: p.next()?.to_string(),
                 rel_time: p.next()?.to_string(),
                 refs: p.next()?.to_string(),
                 subject: p.next()?.to_string(),
@@ -1894,7 +1959,7 @@ pub fn get_file_history(path_str: &str, file_path: &str) -> Vec<CommitItem> {
             "--follow",
             "-n",
             "50",
-            "--pretty=format:%H\t%h\t%P\t%an\t%ar\t%D\t%s",
+            "--pretty=format:%H\t%h\t%P\t%an\t%ae\t%ar\t%D\t%s",
             "--",
             file_path,
         ],
@@ -1902,12 +1967,13 @@ pub fn get_file_history(path_str: &str, file_path: &str) -> Vec<CommitItem> {
     .unwrap_or_default()
     .lines()
     .filter_map(|line| {
-        let mut p = line.splitn(7, '\t');
+        let mut p = line.splitn(8, '\t');
         Some(CommitItem {
             hash: p.next()?.to_string(),
             short_hash: p.next()?.to_string(),
             parents: p.next()?.split_whitespace().map(String::from).collect(),
             author: p.next()?.to_string(),
+            email: p.next()?.to_string(),
             rel_time: p.next()?.to_string(),
             refs: p.next()?.to_string(),
             subject: p.next()?.to_string(),
@@ -2057,6 +2123,235 @@ pub fn merge_pr(
         .map_err(|e| format!("gh pr merge: {e}"))?;
     if out.status.success() {
         Ok(format!("Merged PR #{number} ({method})"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrCommentItem {
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrDetail {
+    pub number: i64,
+    pub title: String,
+    pub body: String,
+    pub state: String,
+    pub is_draft: bool,
+    pub base_ref: String,
+    pub head_ref: String,
+    pub author: String,
+    pub url: String,
+    pub mergeable: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub additions: i64,
+    pub deletions: i64,
+    pub changed_files: i64,
+    pub labels: Vec<String>,
+    pub comments: Vec<PrCommentItem>,
+}
+
+pub fn get_pr_detail(
+    path_str: &str,
+    number: i64,
+    account: Option<&str>,
+) -> Result<PrDetail, String> {
+    let out = silent_gh_for(account)
+        .args([
+            "pr",
+            "view",
+            &number.to_string(),
+            "--json",
+            "number,title,body,state,isDraft,baseRefName,headRefName,author,url,mergeable,createdAt,updatedAt,additions,deletions,changedFiles,labels,comments",
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr view: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("parse pr: {e}"))?;
+    let labels = v
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let comments = v
+        .get("comments")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|c| PrCommentItem {
+                    author: c
+                        .get("author")
+                        .and_then(|a| a.get("login"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    body: c.get("body").and_then(Value::as_str).unwrap_or("").to_string(),
+                    created_at: c
+                        .get("createdAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(PrDetail {
+        number: v.get("number").and_then(Value::as_i64).unwrap_or(number),
+        title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+        body: v.get("body").and_then(Value::as_str).unwrap_or("").to_string(),
+        state: v.get("state").and_then(Value::as_str).unwrap_or("").to_string(),
+        is_draft: v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
+        base_ref: v
+            .get("baseRefName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        head_ref: v
+            .get("headRefName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        author: v
+            .get("author")
+            .and_then(|a| a.get("login"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        url: v.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+        mergeable: v
+            .get("mergeable")
+            .and_then(Value::as_str)
+            .unwrap_or("UNKNOWN")
+            .to_string(),
+        created_at: v
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        updated_at: v
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        additions: v.get("additions").and_then(Value::as_i64).unwrap_or(0),
+        deletions: v.get("deletions").and_then(Value::as_i64).unwrap_or(0),
+        changed_files: v.get("changedFiles").and_then(Value::as_i64).unwrap_or(0),
+        labels,
+        comments,
+    })
+}
+
+pub fn edit_pr(
+    path_str: &str,
+    number: i64,
+    title: &str,
+    body: &str,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args([
+            "pr",
+            "edit",
+            &number.to_string(),
+            "--title",
+            title.trim(),
+            "--body",
+            body,
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr edit: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Updated PR #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn close_pr(
+    path_str: &str,
+    number: i64,
+    comment: Option<&str>,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let num = number.to_string();
+    let mut args = vec!["pr", "close", &num];
+    if let Some(c) = comment.filter(|s| !s.trim().is_empty()) {
+        args.push("--comment");
+        args.push(c.trim());
+    }
+    let out = silent_gh_for(account)
+        .args(&args)
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr close: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Closed PR #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn reopen_pr(
+    path_str: &str,
+    number: i64,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["pr", "reopen", &number.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr reopen: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Reopened PR #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn comment_pr(
+    path_str: &str,
+    number: i64,
+    body: &str,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["pr", "comment", &number.to_string(), "--body", body.trim()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr comment: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Commented on PR #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn ready_pr(
+    path_str: &str,
+    number: i64,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["pr", "ready", &number.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh pr ready: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Marked PR #{number} ready for review"))
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
@@ -2463,4 +2758,403 @@ pub fn get_binary_diff_data(
         extracted_diff: None,
         note: "Binary file — compare sizes or open externally.".into(),
     })
+}
+
+// ── Wave 5: Issues, Actions CI Runs, Stash Manager, Tags & Releases ──────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IssueItem {
+    pub number: i64,
+    pub title: String,
+    pub body: String,
+    pub state: String,
+    pub author: String,
+    pub url: String,
+    pub updated_at: String,
+    pub labels: Vec<String>,
+    pub comments_count: i64,
+}
+
+pub fn list_issues(
+    path_str: &str,
+    state: &str,
+    account: Option<&str>,
+) -> Result<Vec<IssueItem>, String> {
+    let st = match state {
+        "closed" => "closed",
+        "all" => "all",
+        _ => "open",
+    };
+    let out = silent_gh_for(account)
+        .args([
+            "issue",
+            "list",
+            "--state",
+            st,
+            "--limit",
+            "50",
+            "--json",
+            "number,title,body,state,author,url,updatedAt,labels,comments",
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh issue list: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    Ok(arr
+        .into_iter()
+        .map(|v| {
+            let labels = v
+                .get("labels")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|l| l.get("name").and_then(Value::as_str).map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let comments_count = v
+                .get("comments")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as i64)
+                .unwrap_or(0);
+            IssueItem {
+                number: v.get("number").and_then(Value::as_i64).unwrap_or(0),
+                title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                body: v.get("body").and_then(Value::as_str).unwrap_or("").to_string(),
+                state: v.get("state").and_then(Value::as_str).unwrap_or("").to_string(),
+                author: v
+                    .get("author")
+                    .and_then(|a| a.get("login"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                url: v.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                updated_at: v
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                labels,
+                comments_count,
+            }
+        })
+        .collect())
+}
+
+pub fn create_issue(
+    path_str: &str,
+    title: &str,
+    body: &str,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["issue", "create", "--title", title.trim(), "--body", body])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh issue create: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Created issue: {}", String::from_utf8_lossy(&out.stdout).trim()))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn comment_issue(
+    path_str: &str,
+    number: i64,
+    body: &str,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["issue", "comment", &number.to_string(), "--body", body.trim()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh issue comment: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Commented on issue #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn close_issue(
+    path_str: &str,
+    number: i64,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["issue", "close", &number.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh issue close: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Closed issue #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn reopen_issue(
+    path_str: &str,
+    number: i64,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["issue", "reopen", &number.to_string()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh issue reopen: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Reopened issue #{number}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunItem {
+    pub database_id: i64,
+    pub name: String,
+    pub display_title: String,
+    pub head_branch: String,
+    pub status: String,
+    pub conclusion: String,
+    pub url: String,
+    pub created_at: String,
+}
+
+pub fn list_workflow_runs(
+    path_str: &str,
+    account: Option<&str>,
+) -> Result<Vec<WorkflowRunItem>, String> {
+    let out = silent_gh_for(account)
+        .args([
+            "run",
+            "list",
+            "--limit",
+            "30",
+            "--json",
+            "databaseId,name,displayTitle,headBranch,status,conclusion,url,createdAt",
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh run list: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    Ok(arr
+        .into_iter()
+        .map(|v| WorkflowRunItem {
+            database_id: v.get("databaseId").and_then(Value::as_i64).unwrap_or(0),
+            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            display_title: v
+                .get("displayTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            head_branch: v
+                .get("headBranch")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            status: v.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
+            conclusion: v
+                .get("conclusion")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: v.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+            created_at: v
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+        .collect())
+}
+
+pub fn get_run_failed_log(
+    path_str: &str,
+    run_id: i64,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let out = silent_gh_for(account)
+        .args(["run", "view", &run_id.to_string(), "--log-failed"])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh run view: {e}"))?;
+    let txt = String::from_utf8_lossy(&out.stdout).to_string();
+    if txt.trim().is_empty() && !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(txt)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StashItem {
+    pub index: usize,
+    pub ref_name: String,
+    pub message: String,
+}
+
+pub fn stash_list_detailed(path_str: &str) -> Vec<StashItem> {
+    git_out(Path::new(path_str), &["stash", "list", "--format=%gd\t%s"])
+        .unwrap_or_default()
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let mut parts = line.splitn(2, '\t');
+            let ref_name = parts.next()?.to_string();
+            let message = parts.next().unwrap_or("").to_string();
+            Some(StashItem {
+                index: idx,
+                ref_name,
+                message,
+            })
+        })
+        .collect()
+}
+
+pub fn stash_diff(path_str: &str, index: usize) -> DiffResult {
+    let ref_name = format!("stash@{{{index}}}");
+    let raw = git_out(Path::new(path_str), &["stash", "show", "-p", &ref_name])
+        .unwrap_or_default();
+    build_diff_result(&raw, 4000)
+}
+
+pub fn list_tags(path_str: &str) -> Vec<String> {
+    git_out(Path::new(path_str), &["tag", "--sort=-creatordate"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn create_tag(
+    path_str: &str,
+    name: &str,
+    message: Option<&str>,
+    push_after: bool,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err("Tag name cannot be empty".into());
+    }
+    if let Some(msg) = message.filter(|m| !m.trim().is_empty()) {
+        run_git_checked(path_str, &["tag", "-a", clean, "-m", msg.trim()])?;
+    } else {
+        run_git_checked(path_str, &["tag", clean])?;
+    }
+    if push_after {
+        let mut cmd = silent_cmd("git");
+        if let Some(acct) = account.filter(|a| !a.is_empty()) {
+            let token_out = silent_cmd("gh")
+                .args(["auth", "token", "--user", acct])
+                .output();
+            if let Ok(tok) = token_out {
+                let t = String::from_utf8_lossy(&tok.stdout).trim().to_string();
+                if !t.is_empty() {
+                    cmd.env("GH_TOKEN", t);
+                }
+            }
+        }
+        let out = cmd
+            .args(["push", "origin", clean])
+            .current_dir(path_str)
+            .output()
+            .map_err(|e| format!("git push tag: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        return Ok(format!("Created & pushed tag {clean}"));
+    }
+    Ok(format!("Created tag {clean}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseItem {
+    pub tag_name: String,
+    pub name: String,
+    pub is_draft: bool,
+    pub is_prerelease: bool,
+    pub published_at: String,
+    pub url: String,
+}
+
+pub fn list_releases(path_str: &str, account: Option<&str>) -> Result<Vec<ReleaseItem>, String> {
+    let out = silent_gh_for(account)
+        .args([
+            "release",
+            "list",
+            "--limit",
+            "20",
+            "--json",
+            "tagName,name,isDraft,isPrerelease,publishedAt,url",
+        ])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh release list: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    Ok(arr
+        .into_iter()
+        .map(|v| ReleaseItem {
+            tag_name: v.get("tagName").and_then(Value::as_str).unwrap_or("").to_string(),
+            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            is_draft: v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
+            is_prerelease: v
+                .get("isPrerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            published_at: v
+                .get("publishedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: v.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+        .collect())
+}
+
+pub fn create_release(
+    path_str: &str,
+    tag: &str,
+    title: &str,
+    notes: &str,
+    is_draft: bool,
+    prerelease: bool,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let mut args = vec![
+        "release".to_string(),
+        "create".to_string(),
+        tag.trim().to_string(),
+        "--title".to_string(),
+        title.trim().to_string(),
+        "--notes".to_string(),
+        notes.to_string(),
+    ];
+    if is_draft {
+        args.push("--draft".to_string());
+    }
+    if prerelease {
+        args.push("--prerelease".to_string());
+    }
+    let out = silent_gh_for(account)
+        .args(&args)
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh release create: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Published release {tag}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }

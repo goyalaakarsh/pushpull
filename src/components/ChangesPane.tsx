@@ -1,19 +1,24 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   Code2,
   GitMerge,
+  Loader2,
   Search,
   Trash2,
   Undo2,
 } from "lucide-react";
+import { Avatar } from "./Avatar";
 import { ConflictResolverModal } from "./ConflictResolverModal";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { BinaryDiffView } from "./BinaryDiffView";
 import { DiffViewer } from "./DiffViewer";
 import { FileBlameModal } from "./FileBlameModal";
 import { ImageDiffView } from "./ImageDiffView";
+import { ResizeHandle, useResizablePanel } from "./ResizableSplit";
 
 const isImageFile = (path?: string | null) =>
   Boolean(path && /\.(png|jpe?g|webp|gif|bmp|ico|svg|avif|tiff?)$/i.test(path));
@@ -23,6 +28,7 @@ import type { ConfirmState, DiffResult, LocalRepo, StatusFile } from "../types";
 
 interface Props {
   repo: LocalRepo;
+  activeAccount?: string | null;
   files: StatusFile[];
   selectedFile: StatusFile | null;
   onSelectFile: (file: StatusFile) => void;
@@ -33,6 +39,7 @@ interface Props {
   diffMode: "staged" | "working";
   onDiffModeChange: (m: "staged" | "working") => void;
   diff: DiffResult | null;
+  diffLoading?: boolean;
   wrap: boolean;
   onToggleWrap: () => void;
   onLoadFullDiff: () => void;
@@ -42,8 +49,11 @@ interface Props {
   onCommitDescChange: (v: string) => void;
   commitAmend: boolean;
   onCommitAmendChange: (v: boolean) => void;
+  committing?: boolean;
+  committingPush?: boolean;
   onCommit: (pushAfter: boolean) => void;
   onRefresh: () => Promise<void>;
+  compact?: boolean;
   notify: (msg: string) => void;
   askConfirm: (c: ConfirmState) => void;
 }
@@ -65,6 +75,7 @@ const statusLabel = (f: StatusFile) => {
 
 export const ChangesPane: React.FC<Props> = ({
   repo,
+  activeAccount = null,
   files,
   selectedFile,
   onSelectFile,
@@ -75,6 +86,7 @@ export const ChangesPane: React.FC<Props> = ({
   diffMode,
   onDiffModeChange,
   diff,
+  diffLoading = false,
   wrap,
   onToggleWrap,
   onLoadFullDiff,
@@ -84,8 +96,11 @@ export const ChangesPane: React.FC<Props> = ({
   onCommitDescChange,
   commitAmend,
   onCommitAmendChange,
+  committing = false,
+  committingPush = false,
   onCommit,
   onRefresh,
+  compact = false,
   notify,
   askConfirm,
 }) => {
@@ -93,12 +108,70 @@ export const ChangesPane: React.FC<Props> = ({
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [blameFile, setBlameFile] = useState<string | null>(null);
   const [resolveFile, setResolveFile] = useState<string | null>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const fileListRef = useRef<HTMLDivElement>(null);
+  const sidebar = useResizablePanel({
+    storageKey: "pp_w_changes",
+    defaultWidth: 286,
+    minWidth: 190,
+    maxWidth: 520,
+  });
+
+  // Sync TopBar Current Repository selector width live at 60fps with dragged sidebar
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      "--sidebar-w",
+      `${Math.max(220, sidebar.width)}px`
+    );
+  }, [sidebar.width]);
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
     if (!q) return files;
     return files.filter((f) => f.path.toLowerCase().includes(q));
   }, [files, fileFilter]);
+
+  const visible = filteredFiles;
+  const stepFile = (delta: number) => {
+    if (visible.length === 0) return;
+    const idx = selectedFile
+      ? visible.findIndex((f) => f.path === selectedFile.path)
+      : -1;
+    const nextIdx =
+      idx === -1
+        ? delta > 0
+          ? 0
+          : visible.length - 1
+        : (idx + delta + visible.length) % visible.length;
+    onSelectFile(visible[nextIdx]);
+  };
+
+  useEffect(() => {
+    if (!selectedFile) return;
+    const el = fileListRef.current?.querySelector(
+      `[data-file-path="${CSS.escape(selectedFile.path)}"]`
+    );
+    if (el) el.scrollIntoView({ block: "nearest" });
+  }, [selectedFile?.path]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        filterRef.current?.focus();
+      } else if (e.key === "[" || e.key === "ArrowUp" || e.key === "k") {
+        if (e.key === "ArrowUp" || e.key === "[") e.preventDefault();
+        stepFile(-1);
+      } else if (e.key === "]" || e.key === "ArrowDown" || e.key === "j") {
+        if (e.key === "ArrowDown" || e.key === "]") e.preventDefault();
+        stepFile(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const conflicted = filteredFiles.filter((f) => f.conflicted);
   const nonConflicted = filteredFiles.filter((f) => !f.conflicted);
@@ -138,6 +211,7 @@ export const ChangesPane: React.FC<Props> = ({
     return (
       <div
         key={f.path}
+        data-file-path={f.path}
         onClick={() => {
           onSelectFile(f);
           onDiffModeChange(f.staged && !f.unstaged && !f.untracked ? "staged" : "working");
@@ -235,7 +309,9 @@ export const ChangesPane: React.FC<Props> = ({
             ],
           });
         }}
-        className={`group flex cursor-pointer items-center gap-2 border-b border-zinc-800/40 px-3 py-1.5 text-[11.5px] transition ${
+        className={`group flex cursor-pointer items-center gap-2 border-b border-zinc-800/40 px-3 ${
+          compact ? "py-0.5 text-[11px]" : "py-1.5 text-[11.5px]"
+        } transition ${
           active ? "bg-sky-600/20 text-white" : "hover:bg-zinc-800/50"
         }`}
       >
@@ -431,8 +507,12 @@ export const ChangesPane: React.FC<Props> = ({
       )}
 
       <div className="flex min-h-0 flex-1">
-        {/* LEFT COLUMN */}
-        <div className="flex w-[286px] shrink-0 flex-col overflow-hidden border-r border-zinc-800 bg-zinc-900/40">
+        {/* LEFT COLUMN (Resizable & Collapsible) */}
+        {!sidebar.collapsed && (
+        <div
+          className="flex shrink-0 flex-col overflow-hidden bg-zinc-900/40"
+          style={{ width: sidebar.width }}
+        >
           <div className="shrink-0 border-b border-zinc-800 px-3 py-2">
             <div className="relative">
               <Search
@@ -440,9 +520,11 @@ export const ChangesPane: React.FC<Props> = ({
                 className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500"
               />
               <input
+                ref={filterRef}
                 value={fileFilter}
                 onChange={(e) => setFileFilter(e.target.value)}
-                placeholder="Filter files…"
+                placeholder="Filter files… (/)"
+                aria-label="Filter changed files"
                 className="w-full rounded-md border border-zinc-700 bg-zinc-950 py-1 pl-7 pr-2 text-xs outline-none focus:border-sky-500"
               />
             </div>
@@ -487,7 +569,7 @@ export const ChangesPane: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={fileListRef} className="min-h-0 flex-1 overflow-y-auto">
             {conflicted.length > 0 && (
               <>
                 <div className="border-b border-rose-500/20 bg-rose-500/10 px-3 py-1 text-[9px] font-semibold uppercase tracking-wider text-rose-300">
@@ -524,17 +606,25 @@ export const ChangesPane: React.FC<Props> = ({
                 </button>
               ))}
             </div>
-            <input
-              value={commitSummary}
-              onChange={(e) => onCommitSummaryChange(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && canCommit) {
-                  onCommit(false);
-                }
-              }}
-              placeholder="Summary (required)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
-            />
+            <div className="flex items-center gap-2">
+              <Avatar
+                username={activeAccount || undefined}
+                name={repo.user_name || activeAccount || undefined}
+                email={repo.user_email}
+                size={24}
+              />
+              <input
+                value={commitSummary}
+                onChange={(e) => onCommitSummaryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && canCommit) {
+                    onCommit(false);
+                  }
+                }}
+                placeholder="Summary (required)"
+                className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+              />
+            </div>
             <textarea
               rows={2}
               value={commitDesc}
@@ -561,27 +651,53 @@ export const ChangesPane: React.FC<Props> = ({
             </div>
             <div className="flex gap-1.5">
               <button
-                disabled={!canCommit}
+                disabled={!canCommit || committing}
                 onClick={() => onCommit(false)}
-                className="flex-1 truncate rounded-md bg-sky-600 px-2 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500"
+                className={`flex flex-1 items-center justify-center gap-1.5 truncate rounded-md px-2 py-1.5 text-xs font-semibold text-white transition ${
+                  committing && !committingPush
+                    ? "pp-shimmer-btn cursor-wait"
+                    : "bg-sky-600 hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500"
+                }`}
               >
-                {commitTargetLabel}
+                {committing && !committingPush && (
+                  <Loader2 size={12} className="shrink-0 animate-spin" />
+                )}
+                {committing && !committingPush ? "Committing…" : commitTargetLabel}
               </button>
               <button
-                disabled={!canCommit || !repo.remote_url || repo.is_detached}
+                disabled={!canCommit || !repo.remote_url || repo.is_detached || committing}
                 onClick={() => onCommit(true)}
-                className="shrink-0 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-3 py-1.5 text-[11px] font-medium transition ${
+                  committing && committingPush
+                    ? "pp-shimmer-btn cursor-wait border-sky-500/40 text-sky-100"
+                    : "border-zinc-700 bg-zinc-950 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                }`}
                 title={
                   commitAmend
                     ? "Amend & force-push with lease (will confirm)"
                     : "Commit selected files and push"
                 }
               >
-                {commitAmend ? "Force ↑" : "& Push"}
+                {committing && committingPush && (
+                  <Loader2 size={11} className="animate-spin" />
+                )}
+                {committing && committingPush
+                  ? "Pushing…"
+                  : commitAmend
+                  ? "Force ↑"
+                  : "& Push"}
               </button>
             </div>
           </div>
         </div>
+
+        )}
+        <ResizeHandle
+          collapsed={sidebar.collapsed}
+          onToggleCollapse={sidebar.toggleCollapsed}
+          handleProps={sidebar.handleProps}
+          label="changed files panel"
+        />
 
         {/* RIGHT MAIN CANVAS */}
         <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-zinc-950">
@@ -656,6 +772,7 @@ export const ChangesPane: React.FC<Props> = ({
               ) : (
               <DiffViewer
                 diff={diff}
+                loading={diffLoading}
                 wrap={wrap}
                 onToggleWrap={onToggleWrap}
                 onLoadFull={onLoadFullDiff}
@@ -678,6 +795,26 @@ export const ChangesPane: React.FC<Props> = ({
                 }
                 headerExtra={
                   <div className="flex items-center gap-1.5">
+                    {visible.length > 1 && (
+                      <div className="flex overflow-hidden rounded border border-zinc-700 bg-zinc-900 text-[10px]">
+                        <button
+                          onClick={() => stepFile(-1)}
+                          aria-label="Previous changed file"
+                          title="Previous file ([)"
+                          className="px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                        >
+                          <ChevronLeft size={12} />
+                        </button>
+                        <button
+                          onClick={() => stepFile(1)}
+                          aria-label="Next changed file"
+                          title="Next file (])"
+                          className="border-l border-zinc-700 px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                        >
+                          <ChevronRight size={12} />
+                        </button>
+                      </div>
+                    )}
                     {selectedFile && !selectedFile.untracked && (
                       <button
                         onClick={() => setBlameFile(selectedFile.path)}

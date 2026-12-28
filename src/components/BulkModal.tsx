@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Layers, X } from "lucide-react";
+import { Layers, Loader2 } from "lucide-react";
 import type { BulkResult, LocalRepo } from "../types";
 
 interface Props {
@@ -21,8 +21,9 @@ export const BulkModal: React.FC<Props> = ({
   notify,
 }) => {
   const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<"fetch" | "pull_ff" | "push" | null>(null);
   const [log, setLog] = useState<string[]>([]);
+  const busy = busyAction !== null;
 
   if (!open) return null;
 
@@ -48,7 +49,7 @@ export const BulkModal: React.FC<Props> = ({
       return;
     }
 
-    setBusy(true);
+    setBusyAction(action);
     try {
       const accountsMap: Record<string, string> = {};
       if (resolveAccount) {
@@ -69,7 +70,7 @@ export const BulkModal: React.FC<Props> = ({
     } catch (err) {
       notify(`Bulk error: ${String(err)}`);
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -83,22 +84,29 @@ export const BulkModal: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-      onClick={onClose}
+      className="fixed inset-x-0 top-[74px] bottom-[24px] z-40 flex flex-col bg-zinc-950 text-xs"
+      role="region"
+      aria-label="Bulk Operations"
     >
-      <div
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col gap-3 rounded-xl border border-zinc-700 bg-zinc-900 p-5 text-xs shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-base font-semibold">
-            <Layers size={16} className="text-sky-400" /> Bulk Operations
-          </h2>
-          <button onClick={onClose}>
-            <X size={16} />
-          </button>
+      <div className="relative flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/70 px-6 py-3">
+        {busy && (
+          <div className="pp-progress-track pointer-events-none absolute inset-x-0 bottom-0 h-[2px]" />
+        )}
+        <div className="flex items-center gap-2.5">
+          <Layers size={16} className="text-sky-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">Bulk Operations</h2>
+            <p className="text-[10.5px] text-zinc-500">
+              Fetch, fast-forward pull clean repos, or push ahead commits across multiple repositories
+            </p>
+          </div>
         </div>
+        <span className="hidden rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-500 sm:inline">
+          Click Bulk or press Esc to close
+        </span>
+      </div>
 
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex gap-1.5 text-[11px]">
             <button
@@ -118,28 +126,43 @@ export const BulkModal: React.FC<Props> = ({
             <button
               disabled={busy}
               onClick={() => runBulk("fetch")}
-              className="rounded bg-zinc-800 px-3 py-1.5 font-medium hover:bg-zinc-700 disabled:opacity-50"
+              className={`flex items-center gap-1.5 rounded px-3 py-1.5 font-medium transition ${
+                busyAction === "fetch"
+                  ? "pp-shimmer-btn text-sky-100"
+                  : "bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50"
+              }`}
             >
-              Fetch All
+              {busyAction === "fetch" && <Loader2 size={12} className="animate-spin" />}
+              {busyAction === "fetch" ? "Fetching…" : "Fetch All"}
             </button>
             <button
               disabled={busy}
               onClick={() => runBulk("pull_ff")}
-              className="rounded bg-emerald-700 px-3 py-1.5 font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+              className={`flex items-center gap-1.5 rounded px-3 py-1.5 font-medium text-white transition ${
+                busyAction === "pull_ff"
+                  ? "pp-shimmer-btn"
+                  : "bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50"
+              }`}
             >
-              Pull Clean (ff)
+              {busyAction === "pull_ff" && <Loader2 size={12} className="animate-spin" />}
+              {busyAction === "pull_ff" ? "Pulling…" : "Pull Clean (ff)"}
             </button>
             <button
               disabled={busy}
               onClick={() => runBulk("push")}
-              className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              className={`flex items-center gap-1.5 rounded px-3 py-1.5 font-medium text-white transition ${
+                busyAction === "push"
+                  ? "pp-shimmer-btn"
+                  : "bg-sky-600 hover:bg-sky-500 disabled:opacity-50"
+              }`}
             >
-              Push Ahead
+              {busyAction === "push" && <Loader2 size={12} className="animate-spin" />}
+              {busyAction === "push" ? "Pushing…" : "Push Ahead"}
             </button>
           </div>
         </div>
 
-        <div className="max-h-56 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-1.5">
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40 p-1.5">
           {repos.map((r) => (
             <label
               key={r.path}
@@ -185,7 +208,7 @@ export const BulkModal: React.FC<Props> = ({
                 </button>
               </div>
             </div>
-            <div className="max-h-44 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 font-mono text-[10.5px]">
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/50 p-2 font-mono text-[10.5px]">
               {log.map((line, i) => (
                 <div
                   key={i}

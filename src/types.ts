@@ -59,6 +59,7 @@ export interface CommitItem {
   short_hash: string;
   parents?: string[];
   author: string;
+  email?: string;
   rel_time: string;
   refs: string;
   subject: string;

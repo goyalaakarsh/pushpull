@@ -1,17 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Download, ExternalLink, X } from "lucide-react";
+import { Download, ExternalLink } from "lucide-react";
+import { AboutModal } from "./components/AboutModal";
+import { ActionsPane } from "./components/ActionsPane";
 import { BranchesPane } from "./components/BranchesPane";
 import { BulkModal } from "./components/BulkModal";
 import { ChangesPane } from "./components/ChangesPane";
+import { CheatSheetModal } from "./components/CheatSheetModal";
 import { CommandLogDrawer, type CmdLogEntry } from "./components/CommandLogDrawer";
+import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { CompareModal } from "./components/CompareModal";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { HistoryPane } from "./components/HistoryPane";
+import { IssuesPane } from "./components/IssuesPane";
+import { MenuBar, type MenuGroup } from "./components/MenuBar";
+import { NewRepoModal } from "./components/NewRepoModal";
 import { PrsPane } from "./components/PrsPane";
 import { SettingsModal } from "./components/SettingsModal";
+import { StatusBar } from "./components/StatusBar";
+import { TooltipHost } from "./components/TooltipHost";
 import { TopBar } from "./components/TopBar";
+import { applyZoom, getCurrentZoom, resetZoom } from "./zoom";
 import type {
   AppConfig,
   CachedSnapshot,
@@ -27,7 +37,7 @@ import type {
   StatusFile,
 } from "./types";
 
-type ActiveView = "changes" | "history" | "branches" | "prs";
+type ActiveView = "changes" | "history" | "branches" | "prs" | "issues" | "actions";
 
 const normalizePath = (p: string) =>
   p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
@@ -63,6 +73,10 @@ export default function App() {
   const [syncingLocal, setSyncingLocal] = useState(false);
   const [syncingRemote, setSyncingRemote] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [actionKind, setActionKind] = useState<string | null>(null);
+  const [committing, setCommitting] = useState(false);
+  const [committingPush, setCommittingPush] = useState(false);
+  const [fileDiffLoading, setFileDiffLoading] = useState(false);
 
   // Selection & dropdowns
   const [selectedLocalPath, setSelectedLocalPath] = useState<string | null>(null);
@@ -91,7 +105,14 @@ export default function App() {
   const [view, setView] = useState<ActiveView>(() => {
     try {
       const saved = localStorage.getItem("pp_active_view");
-      if (saved === "changes" || saved === "history" || saved === "branches" || saved === "prs") {
+      if (
+        saved === "changes" ||
+        saved === "history" ||
+        saved === "branches" ||
+        saved === "prs" ||
+        saved === "issues" ||
+        saved === "actions"
+      ) {
         return saved;
       }
     } catch {
@@ -131,10 +152,87 @@ export default function App() {
   const [commitDesc, setCommitDesc] = useState("");
   const [commitAmend, setCommitAmend] = useState(false);
 
-  // Modals
+  // Modals & UI density
+  const [compact, setCompact] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("pp_compact") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompact = useCallback(() => {
+    setCompact((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("pp_compact", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
   const [showSettings, setShowSettings] = useState(false);
+  const [showCheatSheet, setShowCheatSheet] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return localStorage.getItem("pp_theme") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+  const handleThemeChange = useCallback((t: "dark" | "light") => {
+    setTheme(t);
+    try {
+      localStorage.setItem("pp_theme", t);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const toggleTheme = useCallback(() => {
+    handleThemeChange(theme === "dark" ? "light" : "dark");
+  }, [theme, handleThemeChange]);
+
+  const [accent, setAccent] = useState<string>(() => {
+    try {
+      return localStorage.getItem("pp_accent") || "cobalt";
+    } catch {
+      return "cobalt";
+    }
+  });
+  useEffect(() => {
+    document.documentElement.setAttribute("data-accent", accent);
+  }, [accent]);
+  const [pollIntervalMs, setPollIntervalMs] = useState<number>(() => {
+    try {
+      const n = parseInt(localStorage.getItem("pp_poll_ms") || "6000", 10);
+      return Number.isFinite(n) ? n : 6000;
+    } catch {
+      return 6000;
+    }
+  });
+  const handleAccentChange = useCallback((key: string) => {
+    setAccent(key);
+    try {
+      localStorage.setItem("pp_accent", key);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const handlePollIntervalChange = useCallback((ms: number) => {
+    setPollIntervalMs(ms);
+    try {
+      localStorage.setItem("pp_poll_ms", String(ms));
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [showBulk, setShowBulk] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [showCmdLog, setShowCmdLog] = useState(false);
   const [cmdLog, setCmdLog] = useState<CmdLogEntry[]>([]);
   const logCmd = useCallback((cmd: string, ok: boolean, output: string) => {
@@ -142,9 +240,6 @@ export default function App() {
     setCmdLog((prev) => [{ ts, cmd, ok, output }, ...prev].slice(0, 80));
   }, []);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newRepoName, setNewRepoName] = useState("");
-  const [newRepoDesc, setNewRepoDesc] = useState("");
-  const [newRepoPrivate, setNewRepoPrivate] = useState(true);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -467,7 +562,8 @@ export default function App() {
   // - 2s live poll while the repo dropdown is open
   // - 6s background poll while app window is visible (so opening dropdown is instant & fresh!)
   useEffect(() => {
-    const intervalMs = repoDropdownOpen ? 2000 : 6000;
+    if (pollIntervalMs <= 0) return;
+    const intervalMs = repoDropdownOpen ? Math.min(2000, pollIntervalMs) : pollIntervalMs;
     if (repoDropdownOpen) {
       refreshKnownRepos(true);
     }
@@ -477,7 +573,7 @@ export default function App() {
       }
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [repoDropdownOpen, refreshKnownRepos]);
+  }, [repoDropdownOpen, pollIntervalMs, refreshKnownRepos]);
 
   // Refresh active repo + all known repo badges whenever the window regains focus
   useEffect(() => {
@@ -526,7 +622,10 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (k === "k" || k === "p")) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "p") {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (k === "k" || k === "p")) {
         e.preventDefault();
         setBranchDropdownOpen(false);
         setRepoDropdownOpen((p) => !p);
@@ -549,11 +648,15 @@ export default function App() {
           invoke("open_external", { target: selectedLocal.github_web_url, kind: "browser" });
         }
       } else if (e.key === "Escape") {
+        setShowPalette(false);
         setRepoDropdownOpen(false);
         setBranchDropdownOpen(false);
         setShowSettings(false);
+        setShowCheatSheet(false);
         setShowCreateModal(false);
         setShowBulk(false);
+        setShowCompare(false);
+        setShowAbout(false);
       } else if (e.key === "F5") {
         e.preventDefault();
         syncLocalOnly(cfg, accounts);
@@ -647,6 +750,22 @@ export default function App() {
           if (first) setDiffMode(first.staged && !first.unstaged ? "staged" : "working");
           return first;
         });
+        // Prefetch up to 24 dirty file diffs in parallel for 0ms instant switching!
+        for (const f of d.files.slice(0, 24)) {
+          const st = !f.untracked && f.staged && !f.unstaged;
+          const ck = `${selectedLocalPath}::${f.path}::${st ? 1 : 0}::0`;
+          if (!fileDiffCacheRef.current.has(ck)) {
+            invoke<DiffResult>("file_diff", {
+              path: selectedLocalPath,
+              filePath: f.path,
+              staged: st,
+              untracked: f.untracked,
+              full: false,
+            })
+              .then((fd) => fileDiffCacheRef.current.set(ck, fd))
+              .catch(() => {});
+          }
+        }
       })
       .catch(() => {
         if (!cancelled && !cached) setDetail(null);
@@ -734,6 +853,9 @@ export default function App() {
     const cached = fileDiffCacheRef.current.get(cacheKey);
     if (cached) {
       setFileDiff(cached);
+      setFileDiffLoading(false);
+    } else {
+      setFileDiffLoading(true);
     }
     let cancelled = false;
     invoke<DiffResult>("file_diff", {
@@ -750,6 +872,9 @@ export default function App() {
       })
       .catch(() => {
         if (!cancelled && !cached) setFileDiff(null);
+      })
+      .finally(() => {
+        if (!cancelled) setFileDiffLoading(false);
       });
     return () => {
       cancelled = true;
@@ -815,6 +940,7 @@ export default function App() {
 
   const runAction = async (path: string, action: string) => {
     setActionBusy(true);
+    setActionKind(action);
     try {
       const repoObj = localReposRef.current.find((r) => r.path === path) ?? null;
       const msg = await invoke<string>("git_action", {
@@ -852,11 +978,14 @@ export default function App() {
       }
     } finally {
       setActionBusy(false);
+      setActionKind(null);
     }
   };
 
   const executeCommit = async (pushAfter: boolean) => {
     if (!selectedLocal || !commitSummary.trim()) return;
+    setCommitting(true);
+    setCommittingPush(pushAfter);
     try {
       const selectedFilesList = Array.from(includedPaths);
       if (selectedFilesList.length === 0 && !commitAmend) {
@@ -886,6 +1015,9 @@ export default function App() {
       await refreshOne(selectedLocal.path);
     } catch (err) {
       notify(String(err));
+    } finally {
+      setCommitting(false);
+      setCommittingPush(false);
     }
   };
 
@@ -913,15 +1045,182 @@ export default function App() {
     persistConfig({ ...cfg, pinned_repos: nextPinned });
   };
 
-  const selectLocal = (path: string) => {
-    setSelectedRemote(null);
-    setSelectedLocalPath(path);
-    if (view === "prs") setView("changes");
-    persistConfig({ ...cfg, last_selected_path: path });
-  };
+  const selectLocal = useCallback(
+    (path: string) => {
+      setSelectedRemote(null);
+      setSelectedLocalPath(path);
+      if (view === "prs") setView("changes");
+      persistConfig({ ...cfg, last_selected_path: path });
+    },
+    [view, cfg, persistConfig]
+  );
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const list: PaletteAction[] = [
+      { id: "tab-changes", category: "View", label: "Go to Changes", run: () => setView("changes") },
+      { id: "tab-history", category: "View", label: "Go to History", run: () => setView("history") },
+      { id: "tab-branches", category: "View", label: "Go to Branches", run: () => setView("branches") },
+      { id: "tab-prs", category: "View", label: "Go to Pull Requests", run: () => setView("prs") },
+      { id: "tab-issues", category: "View", label: "Go to Issues", run: () => setView("issues") },
+      { id: "tab-actions", category: "View", label: "Go to GitHub Actions", run: () => setView("actions") },
+      { id: "open-guide", category: "Help", label: "Open Git & GitHub Guide", run: () => { setShowSettings(false); setShowCheatSheet(true); } },
+      { id: "open-settings", category: "App", label: "Open Settings", run: () => { setShowCheatSheet(false); setShowSettings(true); } },
+      { id: "open-bulk", category: "Repo", label: "Open Bulk Operations", run: () => setShowBulk(true) },
+      { id: "new-repo", category: "Repo", label: "Create New Repository", run: () => setShowCreateModal(true) },
+      { id: "toggle-theme", category: "View", label: theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme", run: toggleTheme },
+      { id: "toggle-density", category: "View", label: compact ? "Switch to Comfy Row Density" : "Switch to Compact Row Density", run: toggleCompact },
+      { id: "reset-zoom", category: "View", label: "Reset UI Zoom to 100%", shortcut: "Ctrl+0", run: () => resetZoom() },
+      { id: "rescan", category: "Sync", label: "Rescan All Local Repositories", shortcut: "F5", run: () => syncLocalOnly(cfg, accounts) },
+    ];
+    if (selectedLocal) {
+      list.push(
+        { id: "act-fetch", category: "Git", label: `Fetch ${selectedLocal.name}`, run: () => runAction(selectedLocal.path, "fetch") },
+        { id: "act-pull", category: "Git", label: `Pull (fast-forward) ${selectedLocal.name}`, run: () => runAction(selectedLocal.path, "pull_ff") },
+        { id: "act-push", category: "Git", label: `Push ${selectedLocal.name}`, run: () => runAction(selectedLocal.path, "push") },
+        { id: "open-compare", category: "Git", label: "Compare Branches", run: () => setShowCompare(true) },
+        { id: "open-vscode", category: "External", label: "Open in VS Code", shortcut: "Ctrl+Shift+A", run: () => { invoke("open_external", { target: selectedLocal.path, kind: "vscode" }); } },
+        { id: "open-explorer", category: "External", label: "Show in Explorer", shortcut: "Ctrl+Shift+F", run: () => { invoke("open_external", { target: selectedLocal.path, kind: "explorer" }); } },
+        { id: "open-terminal", category: "External", label: "Open PowerShell Terminal", shortcut: "Ctrl+Shift+T", run: () => { invoke("open_external", { target: selectedLocal.path, kind: "terminal" }); } },
+      );
+      if (selectedLocal.github_web_url) {
+        list.push({
+          id: "open-github",
+          category: "External",
+          label: "Open Repository on GitHub",
+          shortcut: "Ctrl+Shift+G",
+          run: () => { invoke("open_external", { target: selectedLocal.github_web_url, kind: "browser" }); },
+        });
+      }
+    }
+    for (const r of localRepos) {
+      list.push({
+        id: `repo-${r.path}`,
+        category: "Repo",
+        label: `${r.name} (${r.branch})`,
+        run: () => selectLocal(r.path),
+      });
+    }
+    return list;
+  }, [compact, toggleCompact, theme, toggleTheme, cfg, accounts, selectedLocal, localRepos, syncLocalOnly, selectLocal]);
+
+  const menuGroups = useMemo<MenuGroup[]>(
+    () => [
+      {
+        label: "File",
+        items: [
+          { label: "New repository…", onClick: () => setShowCreateModal(true) },
+          { label: "Add or clone repository…", onClick: () => { setShowBulk(false); setShowCheatSheet(false); setShowSettings(true); } },
+          { divider: true },
+          { label: "Settings…", onClick: () => { setShowBulk(false); setShowCheatSheet(false); setShowSettings((v) => !v); } },
+          { divider: true },
+          { label: "Reload Window", onClick: () => window.location.reload() },
+        ],
+      },
+      {
+        label: "Edit",
+        items: [
+          {
+            label: "Undo Last Commit",
+            disabled: !selectedLocal,
+            onClick: () => {
+              if (!selectedLocal) return;
+              invoke<string>("undo_last_commit", { path: selectedLocal.path })
+                .then((m) => { notify(m); refreshOne(selectedLocal.path); })
+                .catch((e) => notify(String(e)));
+            },
+          },
+          { divider: true },
+          {
+            label: "Copy Repository Name",
+            disabled: !selectedLocal,
+            onClick: () => { if (selectedLocal) { navigator.clipboard.writeText(selectedLocal.name); notify(`Copied ${selectedLocal.name}`); } },
+          },
+          {
+            label: "Copy Current Branch",
+            disabled: !selectedLocal,
+            onClick: () => { if (selectedLocal) { navigator.clipboard.writeText(selectedLocal.branch); notify(`Copied ${selectedLocal.branch}`); } },
+          },
+          {
+            label: "Copy Repository Path",
+            disabled: !selectedLocal,
+            onClick: () => { if (selectedLocal) { navigator.clipboard.writeText(selectedLocal.path); notify(`Copied ${selectedLocal.path}`); } },
+          },
+          {
+            label: "Copy GitHub URL",
+            disabled: !selectedLocal?.github_web_url,
+            onClick: () => { if (selectedLocal?.github_web_url) { navigator.clipboard.writeText(selectedLocal.github_web_url); notify("Copied GitHub URL"); } },
+          },
+        ],
+      },
+      {
+        label: "View",
+        items: [
+          { label: "Changes", onClick: () => setView("changes") },
+          { label: "History", onClick: () => setView("history") },
+          { label: "Branches & Stashes", onClick: () => setView("branches") },
+          { label: "Pull Requests", disabled: !selectedLocal?.remote_url, onClick: () => setView("prs") },
+          { label: "Issues", disabled: !selectedLocal?.remote_url, onClick: () => setView("issues") },
+          { label: "Actions / CI Runs", disabled: !selectedLocal?.remote_url, onClick: () => setView("actions") },
+          { divider: true },
+          { label: "Command Palette…", shortcut: "Ctrl+Shift+P", onClick: () => setShowPalette(true) },
+          { label: theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme", onClick: toggleTheme },
+          { label: compact ? "Use Comfy Row Density" : "Use Compact Row Density", onClick: toggleCompact },
+          { label: cfg.diff_wrap ? "Disable Diff Word Wrap" : "Enable Diff Word Wrap", onClick: () => persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap }) },
+          { divider: true },
+          { label: "Zoom In", shortcut: "Ctrl++", onClick: () => applyZoom(getCurrentZoom() + 0.1) },
+          { label: "Zoom Out", shortcut: "Ctrl+-", onClick: () => applyZoom(getCurrentZoom() - 0.1) },
+          { label: "Reset Zoom", shortcut: "Ctrl+0", onClick: () => resetZoom() },
+        ],
+      },
+      {
+        label: "Repository",
+        items: [
+          { label: "Fetch origin", disabled: !selectedLocal?.remote_url, onClick: () => selectedLocal && runAction(selectedLocal.path, "fetch") },
+          { label: "Pull (fast-forward)", disabled: !selectedLocal?.remote_url, onClick: () => selectedLocal && runAction(selectedLocal.path, "pull_ff") },
+          { label: "Pull & Merge", disabled: !selectedLocal?.remote_url, onClick: () => selectedLocal && runAction(selectedLocal.path, "pull_merge") },
+          { label: "Pull & Rebase", disabled: !selectedLocal?.remote_url, onClick: () => selectedLocal && runAction(selectedLocal.path, "pull_rebase") },
+          { label: "Push", disabled: !selectedLocal?.remote_url, onClick: () => selectedLocal && runAction(selectedLocal.path, "push") },
+          { divider: true },
+          { label: "Stash Changes", disabled: !selectedLocal, onClick: () => selectedLocal && runAction(selectedLocal.path, "stash") },
+          { label: "Pop Latest Stash", disabled: !selectedLocal, onClick: () => selectedLocal && runAction(selectedLocal.path, "stash_pop") },
+          { divider: true },
+          { label: "Bulk Operations…", onClick: () => { setShowSettings(false); setShowCheatSheet(false); setShowBulk((v) => !v); } },
+          { label: "Refresh All Repositories", shortcut: "F5", onClick: () => syncLocalOnly(cfg, accounts) },
+          { divider: true },
+          { label: "Open in VS Code", shortcut: "Ctrl+Shift+A", disabled: !selectedLocal, onClick: () => selectedLocal && invoke("open_external", { target: selectedLocal.path, kind: "vscode" }) },
+          { label: "Show in Explorer", shortcut: "Ctrl+Shift+F", disabled: !selectedLocal, onClick: () => selectedLocal && invoke("open_external", { target: selectedLocal.path, kind: "explorer" }) },
+          { label: "Open PowerShell Terminal", shortcut: "Ctrl+Shift+T", disabled: !selectedLocal, onClick: () => selectedLocal && invoke("open_external", { target: selectedLocal.path, kind: "terminal" }) },
+          { label: "View on GitHub", shortcut: "Ctrl+Shift+G", disabled: !selectedLocal?.github_web_url, onClick: () => selectedLocal?.github_web_url && invoke("open_external", { target: selectedLocal.github_web_url, kind: "browser" }) },
+        ],
+      },
+      {
+        label: "Branch",
+        items: [
+          { label: "Switch or Create Branch…", shortcut: "Ctrl+B", disabled: !selectedLocal, onClick: () => { setRepoDropdownOpen(false); setBranchDropdownOpen(true); } },
+          { label: "Compare Branches…", disabled: !selectedLocal, onClick: () => setShowCompare(true) },
+          { label: "Manage Branches, Tags & Stashes", disabled: !selectedLocal, onClick: () => setView("branches") },
+          { divider: true },
+          { label: "Publish Current Branch", disabled: !selectedLocal?.remote_url || selectedLocal?.has_upstream, onClick: () => selectedLocal && runAction(selectedLocal.path, "publish") },
+          { label: "View Pull Requests", disabled: !selectedLocal?.remote_url, onClick: () => setView("prs") },
+        ],
+      },
+      {
+        label: "Help",
+        items: [
+          { label: "Git & GitHub Guide", onClick: () => { setShowBulk(false); setShowSettings(false); setShowCheatSheet((v) => !v); } },
+          { label: "Toggle Command Log", onClick: () => setShowCmdLog((v) => !v) },
+          { label: "Keyboard Shortcuts", onClick: () => { setShowBulk(false); setShowCheatSheet(false); setShowSettings(true); } },
+          { divider: true },
+          { label: "About PushPull", onClick: () => setShowAbout(true) },
+        ],
+      },
+    ],
+    [selectedLocal, compact, toggleCompact, theme, toggleTheme, cfg, accounts, syncLocalOnly, persistConfig, notify, refreshOne]
+  );
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      <MenuBar groups={menuGroups} />
       <TopBar
         accounts={accounts}
         selectedAccount={selectedAccount}
@@ -956,6 +1255,7 @@ export default function App() {
         remoteError={remoteError}
         syncing={syncingLocal || syncingRemote}
         actionBusy={actionBusy}
+        actionKind={actionKind}
         identityMismatch={identityMismatch}
         expectedEmail={expectedEmail}
         onFixIdentity={async () => {
@@ -987,10 +1287,26 @@ export default function App() {
           syncRemoteRepos(accounts, localRepos);
         }}
         onNewRepo={() => setShowCreateModal(true)}
-        onOpenBulk={() => setShowBulk(true)}
+        onOpenBulk={() => {
+          setShowSettings(false);
+          setShowCheatSheet(false);
+          setShowBulk((v) => !v);
+        }}
         onOpenBranches={() => setView("branches")}
         onOpenPrs={() => setView((v) => (v === "prs" ? "changes" : "prs"))}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenCheatSheet={() => {
+          setShowBulk(false);
+          setShowSettings(false);
+          setShowCheatSheet((v) => !v);
+        }}
+        onOpenSettings={() => {
+          setShowBulk(false);
+          setShowCheatSheet(false);
+          setShowSettings((v) => !v);
+        }}
+        bulkOpen={showBulk}
+        guideOpen={showCheatSheet}
+        settingsOpen={showSettings}
         repoDropdownOpen={repoDropdownOpen}
         setRepoDropdownOpen={setRepoDropdownOpen}
         branchDropdownOpen={branchDropdownOpen}
@@ -1102,16 +1418,38 @@ export default function App() {
                 Branches
               </button>
               {selectedLocal.remote_url && (
-                <button
-                  onClick={() => setView("prs")}
-                  className={`border-b-2 px-5 py-2 font-medium transition ${
-                    view === "prs"
-                      ? "border-sky-500 text-zinc-100"
-                      : "border-transparent text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  Pull Requests
-                </button>
+                <>
+                  <button
+                    onClick={() => setView("prs")}
+                    className={`border-b-2 px-4 py-2 font-medium transition ${
+                      view === "prs"
+                        ? "border-sky-500 text-zinc-100"
+                        : "border-transparent text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Pull Requests
+                  </button>
+                  <button
+                    onClick={() => setView("issues")}
+                    className={`border-b-2 px-4 py-2 font-medium transition ${
+                      view === "issues"
+                        ? "border-sky-500 text-zinc-100"
+                        : "border-transparent text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Issues
+                  </button>
+                  <button
+                    onClick={() => setView("actions")}
+                    className={`border-b-2 px-4 py-2 font-medium transition ${
+                      view === "actions"
+                        ? "border-sky-500 text-zinc-100"
+                        : "border-transparent text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Actions
+                  </button>
+                </>
               )}
             </div>
             <div className="flex items-center gap-2 px-3">
@@ -1157,6 +1495,7 @@ export default function App() {
             {view === "changes" && (
               <ChangesPane
                 repo={selectedLocal}
+                activeAccount={resolveAccountForRepo(selectedLocal) || activeGhAccount}
                 files={detail?.files ?? []}
                 selectedFile={selectedFile}
                 onSelectFile={(f) => {
@@ -1184,6 +1523,7 @@ export default function App() {
                   setFileDiffFull(false);
                 }}
                 diff={fileDiff}
+                diffLoading={fileDiffLoading}
                 wrap={cfg.diff_wrap}
                 onToggleWrap={() =>
                   persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
@@ -1195,8 +1535,11 @@ export default function App() {
                 onCommitDescChange={setCommitDesc}
                 commitAmend={commitAmend}
                 onCommitAmendChange={setCommitAmend}
+                committing={committing}
+                committingPush={committingPush}
                 onCommit={handleCommit}
                 onRefresh={() => refreshOne(selectedLocal.path)}
+                compact={compact}
                 notify={notify}
                 askConfirm={setConfirmState}
               />
@@ -1206,6 +1549,9 @@ export default function App() {
               <div className="h-full p-2.5">
                 <HistoryPane
                   repoPath={selectedLocal.path}
+                  activeAccount={resolveAccountForRepo(selectedLocal) || activeGhAccount}
+                  repoUserEmail={selectedLocal.user_email}
+                  accountEmails={cfg.account_emails}
                   commits={detail?.commits ?? []}
                   filter={historyFilter}
                   onFilterChange={setHistoryFilter}
@@ -1221,6 +1567,8 @@ export default function App() {
                   }
                   onLoadFullDiff={() => setCommitDiffFull(true)}
                   onRefresh={() => refreshOne(selectedLocal.path)}
+                  onOpenCompare={() => setShowCompare(true)}
+                  compact={compact}
                   notify={notify}
                   askConfirm={setConfirmState}
                 />
@@ -1248,6 +1596,8 @@ export default function App() {
                 <PrsPane
                   repo={selectedLocal}
                   account={resolveAccountForRepo(selectedLocal)}
+                  accounts={accounts}
+                  branches={detail?.local_branches ?? []}
                   prs={prs}
                   loading={loadingPrs}
                   error={prError}
@@ -1259,11 +1609,33 @@ export default function App() {
                   prDiff={prDiff}
                   loadingDiff={loadingPrDiff}
                   wrap={cfg.diff_wrap}
+                  compact={compact}
                   onToggleWrap={() =>
                     persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
                   }
                   onLoadFullDiff={() => setPrDiffFull(true)}
                   onRefresh={() => refreshOne(selectedLocal.path)}
+                  notify={notify}
+                />
+              </div>
+            )}
+
+            {view === "issues" && (
+              <div className="h-full p-2.5">
+                <IssuesPane
+                  repo={selectedLocal}
+                  account={resolveAccountForRepo(selectedLocal)}
+                  compact={compact}
+                  notify={notify}
+                />
+              </div>
+            )}
+
+            {view === "actions" && (
+              <div className="h-full p-2.5">
+                <ActionsPane
+                  repo={selectedLocal}
+                  account={resolveAccountForRepo(selectedLocal)}
                   notify={notify}
                 />
               </div>
@@ -1292,7 +1664,27 @@ export default function App() {
         globalId={globalId}
         onGlobalIdChange={setGlobalId}
         accounts={accounts}
+        localRepos={localRepos}
+        resolveAccount={resolveAccountForRepo}
+        onSwitchGhAccount={async (username) => {
+          try {
+            const msg = await invoke<string>("switch_account", { username });
+            notify(msg);
+            const fresh = await invoke<GhAccount[]>("list_accounts");
+            setAccounts(fresh);
+          } catch (err) {
+            notify(String(err));
+          }
+        }}
         selectedRepo={selectedLocal}
+        compact={compact}
+        onToggleCompact={toggleCompact}
+        theme={theme}
+        onThemeChange={handleThemeChange}
+        accent={accent}
+        onAccentChange={handleAccentChange}
+        pollIntervalMs={pollIntervalMs}
+        onPollIntervalChange={handlePollIntervalChange}
         onRescan={(nextCfg) => {
           syncLocalOnly(nextCfg, accounts);
         }}
@@ -1300,79 +1692,27 @@ export default function App() {
         notify={notify}
       />
 
-      {showCreateModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setShowCreateModal(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold">
-                Create GitHub Repo (
-                {(selectedAccount === "all" ? activeGhAccount : selectedAccount) ||
-                  "no account"}
-                )
-              </h2>
-              <button onClick={() => setShowCreateModal(false)}>
-                <X size={16} />
-              </button>
-            </div>
-            <div className="flex flex-col gap-2.5 text-xs">
-              <input
-                value={newRepoName}
-                onChange={(e) => setNewRepoName(e.target.value)}
-                placeholder="repo-name"
-                className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-2 outline-none focus:border-sky-500"
-              />
-              <input
-                value={newRepoDesc}
-                onChange={(e) => setNewRepoDesc(e.target.value)}
-                placeholder="Short description"
-                className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-2 outline-none focus:border-sky-500"
-              />
-              <label className="flex items-center gap-2 text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={newRepoPrivate}
-                  onChange={(e) => setNewRepoPrivate(e.target.checked)}
-                />
-                Private repository
-              </label>
-              <button
-                disabled={
-                  !newRepoName.trim() ||
-                  !(selectedAccount === "all" ? activeGhAccount : selectedAccount)
-                }
-                onClick={async () => {
-                  const acct =
-                    selectedAccount === "all" ? activeGhAccount : selectedAccount;
-                  try {
-                    const msg = await invoke<string>("create_repo", {
-                      account: acct,
-                      name: newRepoName.trim(),
-                      description: newRepoDesc.trim(),
-                      isPrivate: newRepoPrivate,
-                    });
-                    notify(msg);
-                    setShowCreateModal(false);
-                    setNewRepoName("");
-                    setNewRepoDesc("");
-                    syncRemoteRepos(accounts, localRepos);
-                  } catch (err) {
-                    notify(String(err));
-                  }
-                }}
-                className="rounded-lg bg-sky-600 py-2 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-              >
-                Create Repo
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <CheatSheetModal
+        open={showCheatSheet}
+        onClose={() => setShowCheatSheet(false)}
+        notify={notify}
+      />
+
+      <NewRepoModal
+        open={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        accounts={accounts}
+        defaultAccount={selectedAccount === "all" ? activeGhAccount : selectedAccount}
+        defaultFolder={cfg.scan_roots[0] || "E:\\Projects"}
+        onCreated={async (localPath, openInCode) => {
+          await syncLocalOnly(cfg, accounts);
+          syncRemoteRepos(accounts, localReposRef.current);
+          if (localPath && openInCode) {
+            invoke("open_external", { target: localPath, kind: "vscode" }).catch(() => {});
+          }
+        }}
+        notify={notify}
+      />
 
       <CommandLogDrawer
         open={showCmdLog}
@@ -1397,11 +1737,49 @@ export default function App() {
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
+      <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
+
+      <CommandPalette
+        open={showPalette}
+        onClose={() => setShowPalette(false)}
+        actions={paletteActions}
+      />
+
+      <StatusBar
+        repo={selectedLocal}
+        account={resolveAccountForRepo(selectedLocal)}
+        compact={compact}
+        onToggleCompact={toggleCompact}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        activityLabel={
+          committing
+            ? committingPush
+              ? "Committing & pushing…"
+              : "Committing changes…"
+            : actionBusy
+            ? actionKind === "push"
+              ? "Pushing to origin…"
+              : actionKind === "publish"
+              ? "Publishing branch…"
+              : actionKind?.startsWith("pull")
+              ? "Pulling from origin…"
+              : "Fetching origin…"
+            : syncingLocal || syncingRemote
+            ? "Syncing repos…"
+            : null
+        }
+        onOpenPalette={() => setShowPalette(true)}
+        notify={notify}
+      />
+
       {toast && (
-        <div className="fixed bottom-4 left-1/2 z-[70] -translate-x-1/2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs text-zinc-100 shadow-lg">
+        <div className="fixed bottom-8 left-1/2 z-[70] -translate-x-1/2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs text-zinc-100 shadow-lg">
           {toast}
         </div>
       )}
+
+      <TooltipHost />
     </div>
   );
 }

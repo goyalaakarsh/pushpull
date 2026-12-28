@@ -33,26 +33,152 @@
   --color-sky-500: #3b82f6;
   --color-sky-400: #60a5fa;
   --color-sky-300: #93c5fd;
+  --color-sky-200: #bfdbfe;
 
   --font-sans: "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Dynamic accent themes: overrides Tailwind sky-* palette globally */
+html[data-accent="cobalt"] {
+  --color-sky-600: #2563eb;
+  --color-sky-500: #3b82f6;
+  --color-sky-400: #60a5fa;
+  --color-sky-300: #93c5fd;
+  --color-sky-200: #bfdbfe;
+}
+html[data-accent="emerald"] {
+  --color-sky-600: #048f55;
+  --color-sky-500: #05a864;
+  --color-sky-400: #0fbf75;
+  --color-sky-300: #34d399;
+  --color-sky-200: #a7f3d0;
+}
+html[data-accent="violet"] {
+  --color-sky-600: #7c3aed;
+  --color-sky-500: #8b5cf6;
+  --color-sky-400: #a78bfa;
+  --color-sky-300: #c4b5fd;
+  --color-sky-200: #ddd6fe;
+}
+html[data-accent="amber"] {
+  --color-sky-600: #d97706;
+  --color-sky-500: #f59e0b;
+  --color-sky-400: #fbbf24;
+  --color-sky-300: #fcd34d;
+  --color-sky-200: #fde68a;
+}
+html[data-accent="rose"] {
+  --color-sky-600: #e11d48;
+  --color-sky-500: #f43f5e;
+  --color-sky-400: #fb7185;
+  --color-sky-300: #fda4af;
+  --color-sky-200: #fecdd3;
+}
+html[data-accent="cyan"] {
+  --color-sky-600: #0891b2;
+  --color-sky-500: #06b6d4;
+  --color-sky-400: #22d3ee;
+  --color-sky-300: #67e8f9;
+  --color-sky-200: #a5f3fc;
 }
 
 :root {
   color-scheme: dark;
 }
 
+/* Full-app Light Theme: swaps neutral surface/ink tokens cleanly */
+html[data-theme="light"] {
+  color-scheme: light;
+  --color-zinc-950: #f8faf8;
+  --color-zinc-900: #eef1ee;
+  --color-zinc-800: #dce1dc;
+  --color-zinc-700: #c5cdc5;
+  --color-zinc-600: #939d93;
+  --color-zinc-500: #667066;
+  --color-zinc-400: #4c554c;
+  --color-zinc-300: #333a33;
+  --color-zinc-200: #1f241f;
+  --color-zinc-100: #0f120f;
+
+  /* Slightly deeper accent text shades for crisp contrast on light surfaces */
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-purple-300: #6d28d9;
+  --color-purple-400: #7c3aed;
+}
+
+html[data-theme="light"][data-accent="cobalt"] {
+  --color-sky-300: #1d4ed8;
+  --color-sky-400: #2563eb;
+}
+html[data-theme="light"][data-accent="emerald"] {
+  --color-sky-300: #047857;
+  --color-sky-400: #059669;
+}
+html[data-theme="light"][data-accent="violet"] {
+  --color-sky-300: #6d28d9;
+  --color-sky-400: #7c3aed;
+}
+html[data-theme="light"][data-accent="amber"] {
+  --color-sky-300: #b45309;
+  --color-sky-400: #d97706;
+}
+html[data-theme="light"][data-accent="rose"] {
+  --color-sky-300: #be123c;
+  --color-sky-400: #e11d48;
+}
+html[data-theme="light"][data-accent="cyan"] {
+  --color-sky-300: #0e7490;
+  --color-sky-400: #0891b2;
+}
+
+/* Keep selected tinted rows crisp dark ink in light mode */
+html[data-theme="light"] .text-white[class*="bg-sky-600/20"],
+html[data-theme="light"] .text-white[class*="bg-sky-600/25"],
+html[data-theme="light"] .text-sky-100,
+html[data-theme="light"] .text-sky-200 {
+  color: var(--color-zinc-100);
+}
+
+html[data-theme="light"] .pp-shimmer-btn {
+  background-color: color-mix(in srgb, var(--color-sky-500) 14%, #eef2ee);
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-track {
+  background: #f4f6f4;
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: #c5cdc5;
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: #aeb7ae;
+}
+
 html,
-body,
-#root {
+body {
   height: 100%;
   width: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: #0f100f;
-  color: #edf1ed;
+  background-color: var(--color-zinc-950);
+  color: var(--color-zinc-100);
   font-family: "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+#root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background-color: var(--color-zinc-950);
+  color: var(--color-zinc-100);
 }
 
 *,
@@ -77,4 +203,54 @@ body,
 
 ::-webkit-scrollbar-thumb:hover {
   background: #363c36;
+}
+
+/* GitHub Desktop-style left-to-right sliding shimmer & indeterminate progress bar */
+@keyframes pp-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.pp-shimmer-btn {
+  background-color: color-mix(in srgb, var(--color-sky-600) 22%, #111311);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-sky-400) 28%, transparent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: pp-shimmer 1.35s linear infinite;
+}
+
+@keyframes pp-slide-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.pp-progress-track {
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--color-sky-500) 15%, transparent);
+}
+
+.pp-progress-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 32%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-sky-400),
+    transparent
+  );
+  animation: pp-slide-bar 1.15s ease-in-out infinite;
 }

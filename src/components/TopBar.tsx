@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
   Archive,
   ArrowDown,
   ArrowUp,
+  BookOpen,
   ChevronDown,
   Cloud,
   FolderPlus,
@@ -21,6 +22,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
+import { getCurrentZoom } from "../zoom";
 import type {
   ConfirmState,
   GhAccount,
@@ -50,6 +52,7 @@ interface Props {
   remoteError: string | null;
   syncing: boolean;
   actionBusy: boolean;
+  actionKind?: string | null;
   identityMismatch: boolean;
   expectedEmail?: string;
   onFixIdentity: () => void;
@@ -60,7 +63,11 @@ interface Props {
   onOpenBulk: () => void;
   onOpenBranches?: () => void;
   onOpenPrs?: () => void;
+  onOpenCheatSheet?: () => void;
   onOpenSettings: () => void;
+  bulkOpen?: boolean;
+  guideOpen?: boolean;
+  settingsOpen?: boolean;
   repoDropdownOpen: boolean;
   setRepoDropdownOpen: (v: boolean) => void;
   branchDropdownOpen: boolean;
@@ -104,6 +111,7 @@ export const TopBar: React.FC<Props> = ({
   remoteError,
   syncing,
   actionBusy,
+  actionKind = null,
   identityMismatch,
   expectedEmail,
   onFixIdentity,
@@ -113,7 +121,11 @@ export const TopBar: React.FC<Props> = ({
   onNewRepo,
   onOpenBulk,
   onOpenBranches,
+  onOpenCheatSheet,
   onOpenSettings,
+  bulkOpen = false,
+  guideOpen = false,
+  settingsOpen = false,
   repoDropdownOpen,
   setRepoDropdownOpen,
   branchDropdownOpen,
@@ -121,6 +133,26 @@ export const TopBar: React.FC<Props> = ({
   notify,
   askConfirm,
 }) => {
+  const [zoom, setZoom] = useState<number>(() => getCurrentZoom());
+  const [winH, setWinH] = useState<number>(() => window.innerHeight);
+
+  useEffect(() => {
+    const onResize = () => setWinH(window.innerHeight);
+    const onZoom = (e: Event) => {
+      const val = (e as CustomEvent<number>).detail;
+      setZoom(Number.isFinite(val) ? val : getCurrentZoom());
+      setWinH(window.innerHeight);
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("pushpull-zoom-change", onZoom);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("pushpull-zoom-change", onZoom);
+    };
+  }, []);
+
+  // Exact pixel-perfect dropdown height at EVERY zoom level (60%-200%) & window size!
+  const dropdownHeight = Math.max(220, Math.round(winH / Math.max(zoom, 0.1)) - 74);
   const [repoFilter, setRepoFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "dirty" | "ahead" | "behind" | "remote">("all");
   const [branchFilter, setBranchFilter] = useState("");
@@ -362,10 +394,28 @@ export const TopBar: React.FC<Props> = ({
     });
   };
 
+  const syncVerb =
+    actionKind === "publish"
+      ? "Publishing…"
+      : actionKind === "pull_ff" || actionKind === "pull_merge" || actionKind === "pull_rebase"
+      ? "Pulling…"
+      : actionKind === "push"
+      ? "Pushing…"
+      : "Fetching…";
+
   return (
     <header className="relative z-30 flex h-[50px] shrink-0 items-center border-b border-zinc-800 bg-zinc-900 select-none">
-      {/* 1. CURRENT REPOSITORY DROPDOWN */}
-      <div className="relative h-full w-[286px] shrink-0 border-r border-zinc-800">
+      {(actionBusy || syncing) && (
+        <div
+          className="pp-progress-track pointer-events-none absolute inset-x-0 bottom-0 z-50 h-[2px]"
+          aria-hidden="true"
+        />
+      )}
+      {/* 1. CURRENT REPOSITORY DROPDOWN (synced live with sidebar width via --sidebar-w) */}
+      <div
+        className="relative h-full shrink-0 border-r border-zinc-800"
+        style={{ width: "var(--sidebar-w, 286px)" }}
+      >
         <button
           onClick={() => {
             const next = !repoDropdownOpen;
@@ -376,9 +426,11 @@ export const TopBar: React.FC<Props> = ({
               setTimeout(() => repoInputRef.current?.focus(), 15);
             }
           }}
-          className={`flex h-full w-full items-center justify-between gap-2 px-3 text-left transition hover:bg-zinc-800/70 ${
+          className={`flex h-full w-full items-center justify-between gap-2 px-3 text-left transition hover:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
             repoDropdownOpen ? "bg-zinc-800/80" : ""
           }`}
+          aria-expanded={repoDropdownOpen}
+          aria-label="Current repository switcher"
           title="Switch repository (Ctrl+K)"
         >
           <div className="flex min-w-0 items-center gap-2.5">
@@ -399,7 +451,7 @@ export const TopBar: React.FC<Props> = ({
                 </span>
                 {selectedLocal && !selectedRemote && (
                   <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-[1px] text-[9px] text-zinc-400">
-                    {selectedLocal.owner}
+                    {resolveAccount(selectedLocal) || activeGhAccount || selectedLocal.owner}
                   </span>
                 )}
               </div>
@@ -414,7 +466,10 @@ export const TopBar: React.FC<Props> = ({
               className="fixed inset-0 z-40"
               onClick={() => setRepoDropdownOpen(false)}
             />
-            <div className="absolute left-0 top-full z-50 flex h-[calc(100vh-50px)] w-full flex-col overflow-hidden border-r border-zinc-700 bg-zinc-900 shadow-2xl">
+            <div
+              className="absolute left-0 top-full z-50 flex w-full flex-col overflow-hidden border-r border-zinc-700 bg-zinc-900 shadow-2xl"
+              style={{ height: dropdownHeight }}
+            >
               <div className="flex flex-col gap-2 border-b border-zinc-800 p-2.5">
                 <div className="relative">
                   <Search
@@ -500,6 +555,7 @@ export const TopBar: React.FC<Props> = ({
                       <RepoRow
                         key={r.path}
                         repo={r}
+                        accountLabel={resolveAccount(r) || activeGhAccount || r.owner}
                         active={selectedLocal?.path === r.path && !selectedRemote}
                         pinned
                         onTogglePin={() => onTogglePin(r.path)}
@@ -522,6 +578,7 @@ export const TopBar: React.FC<Props> = ({
                       <RepoRow
                         key={r.path}
                         repo={r}
+                        accountLabel={resolveAccount(r) || activeGhAccount || r.owner}
                         active={selectedLocal?.path === r.path && !selectedRemote}
                         pinned={false}
                         onTogglePin={() => onTogglePin(r.path)}
@@ -639,7 +696,10 @@ export const TopBar: React.FC<Props> = ({
               className="fixed inset-0 z-40"
               onClick={() => setBranchDropdownOpen(false)}
             />
-            <div className="absolute left-0 top-full z-50 flex h-[calc(100vh-50px)] w-full flex-col overflow-hidden border-r border-zinc-700 bg-zinc-900 shadow-2xl">
+            <div
+              className="absolute left-0 top-full z-50 flex w-full flex-col overflow-hidden border-r border-zinc-700 bg-zinc-900 shadow-2xl"
+              style={{ height: dropdownHeight }}
+            >
               <div className="flex flex-col gap-2 border-b border-zinc-800 p-2.5 text-xs">
                 <div className="relative">
                   <Search
@@ -853,30 +913,36 @@ export const TopBar: React.FC<Props> = ({
           <button
             disabled={actionBusy}
             onClick={() => onAction(syncAction)}
-            className={`flex h-full min-w-[185px] items-center gap-2.5 px-3.5 text-left transition disabled:opacity-50 ${
-              canPublish || shouldPull || shouldPush
+            aria-busy={actionBusy}
+            className={`flex h-full min-w-[195px] items-center gap-2.5 px-3.5 text-left transition ${
+              actionBusy
+                ? "pp-shimmer-btn cursor-wait text-sky-100"
+                : canPublish || shouldPull || shouldPush
                 ? "bg-sky-600/15 hover:bg-sky-600/25"
                 : "hover:bg-zinc-800/70"
             }`}
           >
-            {canPublish ? (
+            {actionBusy ? (
+              <RefreshCw size={14} className="shrink-0 animate-spin text-sky-300" />
+            ) : canPublish ? (
               <Upload size={14} className="shrink-0 text-sky-400" />
             ) : shouldPull ? (
               <ArrowDown size={14} className="shrink-0 text-sky-400" />
             ) : shouldPush ? (
               <ArrowUp size={14} className="shrink-0 text-sky-400" />
             ) : (
-              <RefreshCw
-                size={14}
-                className={`shrink-0 text-zinc-400 ${actionBusy ? "animate-spin" : ""}`}
-              />
+              <RefreshCw size={14} className="shrink-0 text-zinc-400" />
             )}
             <div className="min-w-0">
               <div className="text-[12.5px] font-semibold leading-4 text-zinc-100">
-                {syncTitle}
+                {actionBusy ? syncVerb : syncTitle}
               </div>
-              <div className="text-[10px] leading-3 text-zinc-500">
-                {syncSubtitle}
+              <div
+                className={`text-[10px] leading-3 ${
+                  actionBusy ? "text-sky-200/80" : "text-zinc-500"
+                }`}
+              >
+                {actionBusy ? "Working with origin…" : syncSubtitle}
               </div>
             </div>
           </button>
@@ -917,10 +983,16 @@ export const TopBar: React.FC<Props> = ({
           </button>
         )}
 
+        {/* Group 1: Multi-repo & sync actions */}
         <button
           onClick={onOpenBulk}
-          className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-          title="Bulk Fetch / Pull / Push"
+          aria-pressed={bulkOpen}
+          className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
+            bulkOpen
+              ? "border-sky-500/60 bg-sky-600/25 text-sky-200 shadow-inner"
+              : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+          }`}
+          aria-label="Toggle Bulk Operations"
         >
           <Layers size={12} /> Bulk
         </button>
@@ -928,18 +1000,49 @@ export const TopBar: React.FC<Props> = ({
         <button
           onClick={onRefreshAll}
           disabled={syncing}
-          className="rounded-md border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-300 hover:bg-zinc-800"
+          className="relative rounded-md border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           title="Refresh all repos (F5)"
+          aria-label="Refresh all repositories"
         >
           <RefreshCw size={13} className={syncing ? "animate-spin" : ""} />
+          {localRepos.some((r) => r.dirty_count > 0 || r.ahead > 0 || r.behind > 0) && (
+            <span
+              className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-amber-400"
+              title="One or more repos have uncommitted, ahead, or behind changes"
+            />
+          )}
         </button>
+
+        {/* Subtle divider separating repo actions from app screens */}
+        <div className="mx-1 h-5 w-px bg-zinc-800" aria-hidden="true" />
+
+        {/* Group 2: App screens (full-screen active toggles) */}
+        {onOpenCheatSheet && (
+          <button
+            onClick={onOpenCheatSheet}
+            aria-pressed={guideOpen}
+            className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
+              guideOpen
+                ? "border-sky-500/60 bg-sky-600/25 text-sky-200 shadow-inner"
+                : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+            }`}
+            aria-label="Toggle Git and GitHub Guide"
+          >
+            <BookOpen size={12} /> Guide
+          </button>
+        )}
 
         <button
           onClick={onOpenSettings}
-          className="rounded-md border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-300 hover:bg-zinc-800"
-          title="Settings, Identities & Repos"
+          aria-pressed={settingsOpen}
+          className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
+            settingsOpen
+              ? "border-sky-500/60 bg-sky-600/25 text-sky-200 shadow-inner"
+              : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+          }`}
+          aria-label="Toggle Settings"
         >
-          <Settings size={13} />
+          <Settings size={12} /> Settings
         </button>
       </div>
       <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
@@ -949,12 +1052,13 @@ export const TopBar: React.FC<Props> = ({
 
 const RepoRow: React.FC<{
   repo: LocalRepo;
+  accountLabel: string;
   active: boolean;
   pinned: boolean;
   onTogglePin: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
   onClick: () => void;
-}> = ({ repo, active, pinned, onTogglePin, onContextMenu, onClick }) => {
+}> = ({ repo, accountLabel, active, pinned, onTogglePin, onContextMenu, onClick }) => {
   const hasConflict = (repo.conflict_count ?? 0) > 0;
   const dot = hasConflict
     ? "bg-rose-500"
@@ -978,7 +1082,7 @@ const RepoRow: React.FC<{
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium">{repo.name}</div>
         <div className="truncate text-[10px] text-zinc-500">
-          {repo.branch} · {repo.owner}
+          {repo.branch} · {accountLabel}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1 text-[10px]">

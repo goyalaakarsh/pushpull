@@ -12,6 +12,7 @@ interface Props {
   emptyText?: string;
   defaultSplit?: boolean;
   persistKey?: string;
+  loading?: boolean;
   hunkMode?: "working" | "staged";
   onApplyHunk?: (patch: string, reverse: boolean) => void;
 }

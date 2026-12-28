@@ -73,7 +73,7 @@ export const CompareModal: React.FC<Props> = ({
       onClick={onClose}
     >
       <div
-        className="flex h-[84vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl"
+        className="flex h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-4 py-2.5 text-xs">

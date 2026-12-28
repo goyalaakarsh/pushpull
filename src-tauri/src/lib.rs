@@ -288,8 +288,26 @@ async fn create_repo(
     name: String,
     description: String,
     is_private: bool,
+    local_parent: Option<String>,
+    init_readme: Option<bool>,
+    gitignore_tpl: Option<String>,
+    license_tpl: Option<String>,
+    push_after: Option<bool>,
 ) -> Result<String, String> {
-    bg_res(move || git_ops::create_github_repo(&account, &name, &description, is_private)).await
+    bg_res(move || {
+        git_ops::create_github_repo(
+            &account,
+            &name,
+            &description,
+            is_private,
+            local_parent.as_deref(),
+            init_readme.unwrap_or(false),
+            gitignore_tpl.as_deref(),
+            license_tpl.as_deref(),
+            push_after.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -554,18 +572,34 @@ async fn create_pr(
     title: String,
     body: String,
     base: String,
+    head: Option<String>,
     draft: bool,
+    reviewers: Option<String>,
+    labels: Option<String>,
+    assignees: Option<String>,
     account: Option<String>,
 ) -> Result<String, String> {
     bg_res(move || {
-        let mut args = vec!["pr", "create", "--title", &title, "--body", &body];
+        let mut args = vec!["pr".to_string(), "create".to_string(), "--title".to_string(), title, "--body".to_string(), body];
         let base_t = base.trim().to_string();
         if !base_t.is_empty() {
-            args.push("--base");
-            args.push(&base_t);
+            args.push("--base".into());
+            args.push(base_t);
+        }
+        if let Some(h) = head.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            args.push("--head".into());
+            args.push(h);
         }
         if draft {
-            args.push("--draft");
+            args.push("--draft".into());
+        }
+        for (flag, raw) in [("--reviewer", reviewers), ("--label", labels), ("--assignee", assignees)] {
+            if let Some(list) = raw {
+                for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    args.push(flag.into());
+                    args.push(item.into());
+                }
+            }
         }
         let out = git_ops::silent_gh_for(account.as_deref())
             .current_dir(&path)
@@ -700,6 +734,192 @@ async fn merge_pr(
     account: Option<String>,
 ) -> Result<String, String> {
     bg_res(move || git_ops::merge_pr(&path, number, &method, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn pr_detail(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<git_ops::PrDetail, String> {
+    bg_res(move || git_ops::get_pr_detail(&path, number, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn edit_pr(
+    path: String,
+    number: i64,
+    title: String,
+    body: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::edit_pr(&path, number, &title, &body, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn close_pr(
+    path: String,
+    number: i64,
+    comment: Option<String>,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::close_pr(&path, number, comment.as_deref(), account.as_deref())).await
+}
+
+#[tauri::command]
+async fn reopen_pr(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::reopen_pr(&path, number, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn comment_pr(
+    path: String,
+    number: i64,
+    body: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::comment_pr(&path, number, &body, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn ready_pr(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::ready_pr(&path, number, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn list_issues(
+    path: String,
+    state: String,
+    account: Option<String>,
+) -> Result<Vec<git_ops::IssueItem>, String> {
+    bg_res(move || git_ops::list_issues(&path, &state, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn create_issue(
+    path: String,
+    title: String,
+    body: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::create_issue(&path, &title, &body, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn comment_issue(
+    path: String,
+    number: i64,
+    body: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::comment_issue(&path, number, &body, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn close_issue(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::close_issue(&path, number, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn reopen_issue(
+    path: String,
+    number: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::reopen_issue(&path, number, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn list_workflow_runs(
+    path: String,
+    account: Option<String>,
+) -> Result<Vec<git_ops::WorkflowRunItem>, String> {
+    bg_res(move || git_ops::list_workflow_runs(&path, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn get_run_failed_log(
+    path: String,
+    run_id: i64,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::get_run_failed_log(&path, run_id, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn stash_list_detailed(path: String) -> Result<Vec<git_ops::StashItem>, String> {
+    bg(move || git_ops::stash_list_detailed(&path)).await
+}
+
+#[tauri::command]
+async fn stash_apply_at(path: String, index: usize) -> Result<String, String> {
+    bg_res(move || {
+        let r = format!("stash@{{{index}}}");
+        git_ops::run_git_checked(&path, &["stash", "apply", &r])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stash_pop_at(path: String, index: usize) -> Result<String, String> {
+    bg_res(move || {
+        let r = format!("stash@{{{index}}}");
+        git_ops::run_git_checked(&path, &["stash", "pop", &r])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stash_drop_at(path: String, index: usize) -> Result<String, String> {
+    bg_res(move || {
+        let r = format!("stash@{{{index}}}");
+        git_ops::run_git_checked(&path, &["stash", "drop", &r])
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_releases(
+    path: String,
+    account: Option<String>,
+) -> Result<Vec<git_ops::ReleaseItem>, String> {
+    bg_res(move || git_ops::list_releases(&path, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn create_release(
+    path: String,
+    tag: String,
+    title: String,
+    notes: String,
+    is_draft: bool,
+    prerelease: bool,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || {
+        git_ops::create_release(
+            &path,
+            &tag,
+            &title,
+            &notes,
+            is_draft,
+            prerelease,
+            account.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1102,6 +1322,25 @@ pub fn run() {
             update_submodules,
             pr_checks,
             merge_pr,
+            pr_detail,
+            edit_pr,
+            close_pr,
+            reopen_pr,
+            comment_pr,
+            ready_pr,
+            list_issues,
+            create_issue,
+            comment_issue,
+            close_issue,
+            reopen_issue,
+            list_workflow_runs,
+            get_run_failed_log,
+            stash_list_detailed,
+            stash_apply_at,
+            stash_pop_at,
+            stash_drop_at,
+            list_releases,
+            create_release,
             cherry_pick,
             abort_cherry_pick,
             continue_cherry_pick,

@@ -14,15 +14,25 @@ let currentZoom = (() => {
   return 1;
 })();
 
-function applyZoom(z: number) {
+export function getCurrentZoom(): number {
+  return currentZoom;
+}
+
+export function applyZoom(z: number) {
   const next = Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) * 100) / 100;
   currentZoom = next;
   document.documentElement.style.zoom = String(next);
+  document.documentElement.style.setProperty("--app-zoom", String(next));
   try {
     localStorage.setItem(ZOOM_KEY, String(next));
   } catch {
     /* ignore */
   }
+  window.dispatchEvent(new CustomEvent("pushpull-zoom-change", { detail: next }));
+}
+
+export function resetZoom() {
+  applyZoom(1);
 }
 
 // Apply persisted zoom immediately on boot
