@@ -54,6 +54,7 @@ interface Props {
   onCommitNoVerifyChange?: (v: boolean) => void;
   commitSign?: boolean;
   onCommitSignChange?: (v: boolean) => void;
+  onUndoLast?: () => void;
   committing?: boolean;
   committingPush?: boolean;
   onCommit: (pushAfter: boolean) => void;
@@ -105,6 +106,7 @@ export const ChangesPane: React.FC<Props> = ({
   onCommitNoVerifyChange,
   commitSign = false,
   onCommitSignChange,
+  onUndoLast,
   committing = false,
   committingPush = false,
   onCommit,
@@ -709,9 +711,13 @@ export const ChangesPane: React.FC<Props> = ({
                   <Sparkles size={10} /> Generate
                 </button>
                 <button
-                  onClick={() => safeInvoke("undo_last_commit", { path: repo.path })}
+                  onClick={() =>
+                    onUndoLast
+                      ? onUndoLast()
+                      : safeInvoke("undo_last_commit", { path: repo.path })
+                  }
                   className="flex items-center gap-1 hover:text-zinc-100"
-                  title="Undo last commit (safe on initial commit)"
+                  title="Undo last commit (guarded if already pushed)"
                 >
                   <Undo2 size={10} /> Undo
                 </button>

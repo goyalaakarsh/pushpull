@@ -69,6 +69,8 @@ function parseSplitRows(lines: string[]): SplitRow[] {
       if (m) {
         leftLine = parseInt(m[1], 10);
         rightLine = parseInt(m[2], 10);
+        if (rightLine === 0 && line.includes("+0,0")) rightLine = 1;
+        else if (rightLine === 0) rightLine = 1;
       }
       rows.push({ kind: "hunk", text: line });
       continue;

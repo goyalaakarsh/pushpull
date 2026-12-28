@@ -1632,9 +1632,10 @@ pub fn bulk_git_action(paths: Vec<(String, Option<String>)>, action: &str) -> Bu
 pub fn open_external(target: &str, kind: &str) -> Result<(), String> {
     match kind {
         "vscode" => {
-            // Try `code.cmd` directly first without flashing cmd; fallback to cmd /C code
-            let res = silent_cmd("cmd").args(["/C", "code", target]).spawn();
-            res.map_err(|e| e.to_string())?;
+            // Spawn `code.cmd` directly (no `cmd /C` shell interpolation of `&`, `^`, `%`, `|`)
+            if silent_cmd("code.cmd").arg(target).spawn().is_err() {
+                silent_cmd("code").arg(target).spawn().map_err(|e| e.to_string())?;
+            }
         }
         "explorer" => {
             silent_cmd("explorer").arg(target).spawn().map_err(|e| e.to_string())?;
@@ -3180,12 +3181,25 @@ pub fn bisect_reset(path_str: &str) -> Result<String, String> {
 }
 
 /// Returns true if current HEAD commit is already reachable from the upstream branch.
+/// Fails closed (returns true) on unexpected errors so we never silently rewrite pushed history.
 pub fn is_head_pushed(path_str: &str) -> bool {
+    let has_upstream = silent_cmd("git")
+        .args(["rev-parse", "--abbrev-ref", "@{u}"])
+        .current_dir(path_str)
+        .output();
+    match has_upstream {
+        Ok(u) if !u.status.success() => return false, // No upstream tracking branch configured
+        Err(_) => return true, // Fail closed on spawn failure
+        _ => {}
+    }
     let out = silent_cmd("git")
         .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
         .current_dir(path_str)
         .output();
-    matches!(out, Ok(o) if o.status.success())
+    match out {
+        Ok(o) => o.status.success(),
+        Err(_) => true, // Fail closed
+    }
 }
 
 pub fn load_custom_workflows(path_str: &str) -> Option<String> {
@@ -3266,8 +3280,8 @@ pub fn create_tag(
     account: Option<&str>,
 ) -> Result<String, String> {
     let clean = name.trim();
-    if clean.is_empty() {
-        return Err("Tag name cannot be empty".into());
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid tag name".into());
     }
     if let Some(msg) = message.filter(|m| !m.trim().is_empty()) {
         run_git_checked(path_str, &["tag", "-a", clean, "-m", msg.trim()])?;

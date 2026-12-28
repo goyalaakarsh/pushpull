@@ -640,19 +640,51 @@ export default function App() {
 
   const handleUndoRef = useRef<() => void>(() => {});
   const handleRedoRef = useRef<() => void>(() => {});
+  const undoInFlightRef = useRef<boolean>(false);
+  const modalOpenRef = useRef<boolean>(false);
+  modalOpenRef.current =
+    showSettings ||
+    showCheatSheet ||
+    showBulk ||
+    showCompare ||
+    showWorkflows ||
+    showPalette ||
+    showCreateModal ||
+    showAbout ||
+    Boolean(confirmState);
 
   // Global GitHub Desktop keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "z") {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName;
+        if (
+          e.repeat ||
+          modalOpenRef.current ||
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          el?.isContentEditable
+        ) {
+          return;
+        }
         e.preventDefault();
         handleRedoRef.current();
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === "z") {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName;
+        if (
+          e.repeat ||
+          modalOpenRef.current ||
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          el?.isContentEditable
+        ) {
+          return;
+        }
         e.preventDefault();
         handleUndoRef.current();
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "p") {
@@ -1003,7 +1035,7 @@ export default function App() {
         setConfirmState({
           title: "Branches have diverged",
           description:
-            "Your local branch and origin both have new commits. Choose how to reconcile:\n• Pull & Merge preserves both histories\n• Pull & Rebase replays your commits on top",
+            "Your local branch and origin both have new commits. Click Pull & Merge to reconcile with a merge commit, or use Repository → Pull & Rebase to replay your commits on top.",
           confirmLabel: "Pull & Merge",
           onConfirm: () => runAction(path, "pull_merge"),
         });
@@ -1045,7 +1077,7 @@ export default function App() {
         account: resolveAccountForRepo(selectedLocal),
       });
       if (prevHead) {
-        pushUndoEntry(selectedLocal.path, prevHead, commitSummary.trim());
+        pushUndoEntry(`${selectedLocal.path}::${selectedLocal.branch}`, prevHead, commitSummary.trim());
       }
       notify(msg);
       setCommitSummary("");
@@ -1150,22 +1182,24 @@ export default function App() {
   }, [compact, toggleCompact, theme, toggleTheme, cfg, accounts, selectedLocal, localRepos, syncLocalOnly, selectLocal]);
 
   const handleUndo = useCallback(async () => {
-    if (!selectedLocal) return;
+    if (!selectedLocal || undoInFlightRef.current) return;
+    undoInFlightRef.current = true;
     const repoPath = selectedLocal.path;
-    const stack = undoRedoMap[repoPath];
+    const stackKey = `${repoPath}::${selectedLocal.branch}`;
+    const stack = undoRedoMap[stackKey];
     const runReset = async (targetSha: string, label: string, curHead?: string) => {
       try {
         await invoke<string>("reset_to_ref", {
           path: repoPath,
-          targetRef: targetSha,
+          target: targetSha,
           mode: "soft",
         });
         if (stack && curHead) {
           setUndoRedoMap((prev) => {
-            const c = prev[repoPath] ?? { undo: [], redo: [] };
+            const c = prev[stackKey] ?? { undo: [], redo: [] };
             return {
               ...prev,
-              [repoPath]: {
+              [stackKey]: {
                 undo: c.undo.slice(0, -1),
                 redo: [...c.redo, { sha: curHead, label }],
               },
@@ -1176,15 +1210,19 @@ export default function App() {
         await refreshOne(repoPath);
       } catch (err) {
         notify(`Undo failed: ${String(err)}`);
+      } finally {
+        undoInFlightRef.current = false;
       }
     };
 
     const top = stack?.undo[stack.undo.length - 1];
     const curHead = detail?.commits[0]?.hash;
-    const pushed = await invoke<boolean>("is_head_pushed", { path: repoPath }).catch(() => false);
+    // Fail closed: treat error as pushed so we never silently rewrite shared history
+    const pushed = await invoke<boolean>("is_head_pushed", { path: repoPath }).catch(() => true);
 
     if (top) {
       if (pushed) {
+        undoInFlightRef.current = false;
         setConfirmState({
           title: "Undo already-pushed commit?",
           description: `HEAD is already on the remote branch. Soft-resetting back past "${top.label}" will require a force-push to update origin.`,
@@ -1198,16 +1236,18 @@ export default function App() {
       return;
     }
 
-    // Fallback to classic undo_last_commit with pushed-history guardrail
     const fallbackUndo = async () => {
       try {
         notify(await invoke<string>("undo_last_commit", { path: repoPath }));
         await refreshOne(repoPath);
       } catch (e) {
         notify(String(e));
+      } finally {
+        undoInFlightRef.current = false;
       }
     };
     if (pushed) {
+      undoInFlightRef.current = false;
       setConfirmState({
         title: "Undo already-pushed commit?",
         description: "HEAD is already on the remote branch. Undoing it will require a force-push to update origin.",
@@ -1221,26 +1261,28 @@ export default function App() {
   }, [selectedLocal, undoRedoMap, detail?.commits, notify, refreshOne]);
 
   const handleRedo = useCallback(async () => {
-    if (!selectedLocal) return;
+    if (!selectedLocal || undoInFlightRef.current) return;
     const repoPath = selectedLocal.path;
-    const stack = undoRedoMap[repoPath];
+    const stackKey = `${repoPath}::${selectedLocal.branch}`;
+    const stack = undoRedoMap[stackKey];
     const top = stack?.redo[stack.redo.length - 1];
     if (!top) {
       notify("Nothing to redo");
       return;
     }
+    undoInFlightRef.current = true;
     const curHead = detail?.commits[0]?.hash;
     try {
       await invoke<string>("reset_to_ref", {
         path: repoPath,
-        targetRef: top.sha,
+        target: top.sha,
         mode: "soft",
       });
       setUndoRedoMap((prev) => {
-        const c = prev[repoPath] ?? { undo: [], redo: [] };
+        const c = prev[stackKey] ?? { undo: [], redo: [] };
         return {
           ...prev,
-          [repoPath]: {
+          [stackKey]: {
             undo: curHead ? [...c.undo, { sha: curHead, label: top.label }] : c.undo,
             redo: c.redo.slice(0, -1),
           },
@@ -1250,6 +1292,8 @@ export default function App() {
       await refreshOne(repoPath);
     } catch (err) {
       notify(`Redo failed: ${String(err)}`);
+    } finally {
+      undoInFlightRef.current = false;
     }
   }, [selectedLocal, undoRedoMap, detail?.commits, notify, refreshOne]);
   handleUndoRef.current = handleUndo;
@@ -1280,7 +1324,9 @@ export default function App() {
           {
             label: "Redo",
             shortcut: "Ctrl+Shift+Z",
-            disabled: !selectedLocal || !(undoRedoMap[selectedLocal.path]?.redo.length),
+            disabled:
+              !selectedLocal ||
+              !(undoRedoMap[`${selectedLocal.path}::${selectedLocal.branch}`]?.redo.length),
             onClick: handleRedo,
           },
           { divider: true },
@@ -1370,7 +1416,7 @@ export default function App() {
         ],
       },
     ],
-    [selectedLocal, compact, toggleCompact, theme, toggleTheme, cfg, accounts, syncLocalOnly, persistConfig, notify, refreshOne]
+    [selectedLocal, compact, toggleCompact, theme, toggleTheme, cfg, accounts, syncLocalOnly, persistConfig, notify, refreshOne, handleUndo, handleRedo, undoRedoMap]
   );
 
   return (
@@ -1734,6 +1780,7 @@ export default function App() {
                 onCommitNoVerifyChange={setCommitNoVerify}
                 commitSign={commitSign}
                 onCommitSignChange={setCommitSign}
+                onUndoLast={handleUndo}
                 committing={committing}
                 committingPush={committingPush}
                 onCommit={handleCommit}

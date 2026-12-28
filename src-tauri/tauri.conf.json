@@ -17,6 +17,7 @@
                                     "height":  740,
                                     "minWidth":  960,
                                     "minHeight":  580,
+                                    "dragDropEnabled":  false,
                                     "center":  true,
                                     "resizable":  true,
                                     "visible":  false,

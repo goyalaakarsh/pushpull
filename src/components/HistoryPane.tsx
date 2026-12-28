@@ -312,11 +312,32 @@ export const HistoryPane: React.FC<Props> = ({
     [graphRows, graphStart, graphEnd]
   );
 
+  useEffect(() => {
+    setDetail(null);
+    setSelectedFile(null);
+    setFileDiff(null);
+    setDetailError(null);
+    setDiffError(null);
+    setBodyExpanded(false);
+    setFullDiff(false);
+  }, [repoPath]);
+
   // Keyboard navigation for commits (Up/Down/j/k), changed files ([/]), and search (/)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el?.isContentEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
       if (e.key === "/") {
         e.preventDefault();
         filterRef.current?.focus();
@@ -791,8 +812,8 @@ export const HistoryPane: React.FC<Props> = ({
                 Working directory
               </span>
               <span className="shrink-0 text-[10px] text-amber-300">
-                {stagedCount > 0 ? `${stagedCount} staged · ` : ""}
                 {dirtyCount} changed
+                {stagedCount > 0 ? ` (${stagedCount} staged)` : ""}
               </span>
             </button>
           )}
@@ -834,10 +855,14 @@ export const HistoryPane: React.FC<Props> = ({
                   setDragSrc(null);
                   setDragOverHash(null);
                   if (!src || src.hash === c.hash) return;
-                  const srcRef = src.refs
+                  const rawRef = src.refs
                     .split(",")[0]
                     ?.replace(/^HEAD\s*->\s*/, "")
                     .trim();
+                  const srcRef =
+                    rawRef && !rawRef.startsWith("tag:") && !rawRef.includes("->")
+                      ? rawRef
+                      : "";
                   setCtxMenu({
                     x: e.clientX,
                     y: e.clientY,
@@ -845,12 +870,24 @@ export const HistoryPane: React.FC<Props> = ({
                       {
                         label: `Cherry-pick ${src.short_hash} ("${src.subject.slice(0, 28)}")`,
                         onClick: () =>
-                          invoke<string>("cherry_pick", {
-                            path: repoPath,
-                            hash: src.hash,
-                          })
-                            .then((m) => { notify(m); onRefresh(); })
-                            .catch((err) => notify(String(err))),
+                          askConfirm({
+                            title: `Cherry-pick ${src.short_hash}?`,
+                            description: `Applies "${src.subject}" onto the current branch.`,
+                            confirmLabel: "Cherry-pick",
+                            onConfirm: async () => {
+                              try {
+                                notify(
+                                  await invoke<string>("cherry_pick", {
+                                    path: repoPath,
+                                    hash: src.hash,
+                                  })
+                                );
+                                await onRefresh();
+                              } catch (err) {
+                                notify(String(err));
+                              }
+                            },
+                          }),
                       },
                       {
                         label: `Rebase current branch onto ${c.short_hash}`,
@@ -861,12 +898,24 @@ export const HistoryPane: React.FC<Props> = ({
                             {
                               label: `Merge "${srcRef}" into current branch`,
                               onClick: () =>
-                                invoke<string>("merge_branch", {
-                                  path: repoPath,
-                                  branch: srcRef,
-                                })
-                                  .then((m) => { notify(m); onRefresh(); })
-                                  .catch((err) => notify(String(err))),
+                                askConfirm({
+                                  title: `Merge "${srcRef}" into current branch?`,
+                                  description: `Runs git merge on "${srcRef}".`,
+                                  confirmLabel: "Merge",
+                                  onConfirm: async () => {
+                                    try {
+                                      notify(
+                                        await invoke<string>("merge_branch", {
+                                          path: repoPath,
+                                          branch: srcRef,
+                                        })
+                                      );
+                                      await onRefresh();
+                                    } catch (err) {
+                                      notify(String(err));
+                                    }
+                                  },
+                                }),
                             },
                           ]
                         : []),
@@ -885,7 +934,7 @@ export const HistoryPane: React.FC<Props> = ({
                                 notify(
                                   await invoke<string>("reset_to_ref", {
                                     path: repoPath,
-                                    targetRef: c.hash,
+                                    target: c.hash,
                                     mode: "soft",
                                   })
                                 );

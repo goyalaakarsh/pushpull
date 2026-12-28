@@ -442,7 +442,7 @@ export const SettingsModal: React.FC<Props> = ({
                       onClick={async () => {
                         try {
                           notify(
-                            await invoke<string>("set_repo_identity", {
+                            await invoke<string>("set_identity", {
                               path: selectedRepo.path,
                               name: repoIdName,
                               email: repoIdEmail,

@@ -70,13 +70,18 @@ export const NewPrModal: React.FC<Props> = ({
     }
     let cancelled = false;
     setPreviewBusy(true);
-    invoke<CompareResult>("compare_branches", {
+    invoke<{ ahead: number; behind: number; diff: DiffResult }>("compare_refs", {
       path: repo.path,
-      base,
-      head,
+      baseRef: base,
+      headRef: head,
     })
       .then((res) => {
-        if (!cancelled) setPreview(res);
+        if (!cancelled) {
+          setPreview({
+            commits: [],
+            diff: res.diff,
+          });
+        }
       })
       .catch(() => {
         if (!cancelled) setPreview(null);

@@ -323,10 +323,26 @@ export const TopBar: React.FC<Props> = ({
     !selectedLocal.is_detached &&
     !selectedLocal.is_unborn;
   const shouldPull = hasRemote && (selectedLocal?.behind ?? 0) > 0;
+  const isDiverged = shouldPull && (selectedLocal?.ahead ?? 0) > 0;
   const shouldPush = hasRemote && (selectedLocal?.ahead ?? 0) > 0 && !shouldPull;
+
+  useEffect(() => {
+    setSyncMenuOpen(false);
+  }, [selectedLocal?.path, shouldPush, shouldPull]);
+
+  useEffect(() => {
+    if (!syncMenuOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSyncMenuOpen(false);
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [syncMenuOpen]);
 
   const syncTitle = canPublish
     ? "Publish branch"
+    : isDiverged
+    ? "Pull (diverged)"
     : shouldPull
     ? "Pull origin"
     : shouldPush
@@ -335,10 +351,10 @@ export const TopBar: React.FC<Props> = ({
 
   const syncSubtitle = canPublish
     ? "No upstream branch yet"
+    : isDiverged
+    ? "Ahead & behind remote"
     : shouldPull
     ? "Fast-forward pull"
-    : shouldPush
-    ? formatRelativeFetch(lastFetchedTs)
     : formatRelativeFetch(lastFetchedTs);
 
   const syncAction = canPublish
@@ -646,7 +662,7 @@ export const TopBar: React.FC<Props> = ({
       </div>
 
       {/* 2. CURRENT BRANCH DROPDOWN */}
-      <div className="relative h-full w-64 shrink-0 border-r border-zinc-800">
+      <div className="relative h-full w-48 lg:w-60 shrink-0 border-r border-zinc-800">
         <button
           disabled={!selectedLocal}
           onClick={() => {
@@ -916,7 +932,7 @@ export const TopBar: React.FC<Props> = ({
               disabled={actionBusy}
               onClick={() => onAction(syncAction)}
               aria-busy={actionBusy}
-              className={`flex h-full min-w-[195px] items-center justify-between gap-3 px-3.5 text-left transition ${
+              className={`flex h-full min-w-[155px] lg:min-w-[190px] items-center justify-between gap-2 px-3 text-left transition ${
                 actionBusy
                   ? "pp-shimmer-btn cursor-wait text-sky-100"
                   : canPublish || shouldPull || shouldPush
@@ -1047,7 +1063,7 @@ export const TopBar: React.FC<Props> = ({
           }`}
           aria-label="Toggle Bulk Operations"
         >
-          <Layers size={12} /> Bulk
+          <Layers size={12} /> <span className="hidden lg:inline">Bulk</span>
         </button>
 
         <button
@@ -1081,7 +1097,7 @@ export const TopBar: React.FC<Props> = ({
             }`}
             aria-label="Toggle Git and GitHub Guide"
           >
-            <BookOpen size={12} /> Guide
+            <BookOpen size={12} /> <span className="hidden lg:inline">Guide</span>
           </button>
         )}
 
@@ -1095,7 +1111,7 @@ export const TopBar: React.FC<Props> = ({
           }`}
           aria-label="Toggle Settings"
         >
-          <Settings size={12} /> Settings
+          <Settings size={12} /> <span className="hidden lg:inline">Settings</span>
         </button>
       </div>
       <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />

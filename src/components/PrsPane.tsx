@@ -368,7 +368,9 @@ export const PrsPane: React.FC<Props> = ({
               <div className="p-4 text-xs text-rose-300">{error}</div>
             ) : visiblePrs.length === 0 ? (
               <div className="p-6 text-center text-xs text-zinc-500">
-                No matching pull requests found.
+                {search.trim() || stateFilter !== "ALL"
+                  ? "No matching pull requests found."
+                  : "No pull requests yet."}
               </div>
             ) : (
               visiblePrs.map((pr) => {
