@@ -3179,6 +3179,15 @@ pub fn bisect_reset(path_str: &str) -> Result<String, String> {
     run_git_checked(path_str, &["bisect", "reset"])
 }
 
+/// Returns true if current HEAD commit is already reachable from the upstream branch.
+pub fn is_head_pushed(path_str: &str) -> bool {
+    let out = silent_cmd("git")
+        .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
+        .current_dir(path_str)
+        .output();
+    matches!(out, Ok(o) if o.status.success())
+}
+
 pub fn load_custom_workflows(path_str: &str) -> Option<String> {
     let p = Path::new(path_str).join(".pushpull").join("workflows.json");
     std::fs::read_to_string(p).ok()

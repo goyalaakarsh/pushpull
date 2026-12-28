@@ -35,6 +35,7 @@ interface Props {
   onOpenCompare?: () => void;
   dirtyCount?: number;
   stagedCount?: number;
+  aheadCount?: number;
   onJumpToChanges?: () => void;
   compact?: boolean;
   notify: (msg: string) => void;
@@ -132,6 +133,7 @@ export const HistoryPane: React.FC<Props> = ({
   onOpenCompare,
   dirtyCount = 0,
   stagedCount = 0,
+  aheadCount = 0,
   onJumpToChanges,
   compact = false,
   notify,
@@ -209,6 +211,8 @@ export const HistoryPane: React.FC<Props> = ({
   const [bisectOpen, setBisectOpen] = useState(false);
   const [bisectGood, setBisectGood] = useState("");
   const [bisectMsg, setBisectMsg] = useState<string | null>(null);
+  const [dragSrc, setDragSrc] = useState<CommitItem | null>(null);
+  const [dragOverHash, setDragOverHash] = useState<string | null>(null);
 
   useEffect(() => {
     invoke<boolean>("bisect_status", { path: repoPath })
@@ -274,6 +278,24 @@ export const HistoryPane: React.FC<Props> = ({
         c.refs.toLowerCase().includes(q)
     );
   }, [graphCommits, filter]);
+
+  // Identify unpushed commits on current branch (walks from HEAD following first-parent up to aheadCount)
+  const unpushedHashes = useMemo(() => {
+    const set = new Set<string>();
+    if (aheadCount <= 0 || graphCommits.length === 0) return set;
+    const byHash = new Map(graphCommits.map((c) => [c.hash, c]));
+    let cur: CommitItem | undefined =
+      graphCommits.find((c) => c.refs.includes("HEAD")) ?? graphCommits[0];
+    let steps = 0;
+    while (cur && steps < aheadCount) {
+      if (cur.refs.includes("origin/") && steps > 0) break;
+      set.add(cur.hash);
+      steps++;
+      const nextParent: string | undefined = cur.parents?.[0];
+      cur = nextParent ? byHash.get(nextParent) : undefined;
+    }
+    return set;
+  }, [graphCommits, aheadCount]);
 
   const { rows: graphRows, maxLanes } = useMemo(() => buildCommitGraph(filtered), [filtered]);
   const laneW = 12;
@@ -786,12 +808,111 @@ export const HistoryPane: React.FC<Props> = ({
             return (
               <div
                 key={c.hash}
+                draggable
+                onDragStart={(e) => {
+                  setDragSrc(c);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", c.hash);
+                }}
+                onDragOver={(e) => {
+                  if (dragSrc && dragSrc.hash !== c.hash) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverHash !== c.hash) setDragOverHash(c.hash);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverHash === c.hash) setDragOverHash(null);
+                }}
+                onDragEnd={() => {
+                  setDragSrc(null);
+                  setDragOverHash(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const src = dragSrc;
+                  setDragSrc(null);
+                  setDragOverHash(null);
+                  if (!src || src.hash === c.hash) return;
+                  const srcRef = src.refs
+                    .split(",")[0]
+                    ?.replace(/^HEAD\s*->\s*/, "")
+                    .trim();
+                  setCtxMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    items: [
+                      {
+                        label: `Cherry-pick ${src.short_hash} ("${src.subject.slice(0, 28)}")`,
+                        onClick: () =>
+                          invoke<string>("cherry_pick", {
+                            path: repoPath,
+                            hash: src.hash,
+                          })
+                            .then((m) => { notify(m); onRefresh(); })
+                            .catch((err) => notify(String(err))),
+                      },
+                      {
+                        label: `Rebase current branch onto ${c.short_hash}`,
+                        onClick: () => setRebaseBase(c),
+                      },
+                      ...(srcRef
+                        ? [
+                            {
+                              label: `Merge "${srcRef}" into current branch`,
+                              onClick: () =>
+                                invoke<string>("merge_branch", {
+                                  path: repoPath,
+                                  branch: srcRef,
+                                })
+                                  .then((m) => { notify(m); onRefresh(); })
+                                  .catch((err) => notify(String(err))),
+                            },
+                          ]
+                        : []),
+                      { divider: true, label: "" },
+                      {
+                        label: `Reset current branch to ${c.short_hash} (soft)`,
+                        danger: true,
+                        onClick: () =>
+                          askConfirm({
+                            title: `Soft reset HEAD to ${c.short_hash}?`,
+                            description: `Moves HEAD to "${c.subject}" while keeping all changes staged.`,
+                            confirmLabel: "Soft Reset",
+                            danger: true,
+                            onConfirm: async () => {
+                              try {
+                                notify(
+                                  await invoke<string>("reset_to_ref", {
+                                    path: repoPath,
+                                    targetRef: c.hash,
+                                    mode: "soft",
+                                  })
+                                );
+                                await onRefresh();
+                              } catch (err) {
+                                notify(String(err));
+                              }
+                            },
+                          }),
+                      },
+                    ],
+                  });
+                }}
                 onClick={() => onSelectCommit(c)}
                 onContextMenu={(e) => openCommitMenu(e, c)}
                 style={{ height: rowH }}
                 className={`group flex cursor-pointer items-center border-b border-zinc-800/50 text-xs transition ${
+                  unpushedHashes.has(c.hash) ? "border-l-2 border-l-sky-400" : ""
+                } ${
                   graphPos === "right" ? "flex-row-reverse pl-2" : "pr-2"
-                } ${active ? "bg-sky-600/20" : "hover:bg-zinc-800/50"}`}
+                } ${
+                  dragOverHash === c.hash
+                    ? "bg-sky-600/30 ring-1 ring-inset ring-sky-400"
+                    : active
+                    ? "bg-sky-600/20"
+                    : "hover:bg-zinc-800/50"
+                }`}
               >
                 {/* SVG Swimlane Graph (optional, left or right — mirrored on right!) */}
                 {showGraph && (
@@ -869,7 +990,16 @@ export const HistoryPane: React.FC<Props> = ({
                 <div className={`min-w-0 flex-1 ${showGraph ? "px-1.5" : "px-2.5"}`}>
                   <div className="flex items-center justify-between gap-1">
                     <span className="truncate font-medium text-zinc-100">{c.subject}</span>
-                    <div className="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100">
+                    <div className="flex shrink-0 items-center gap-1">
+                      {unpushedHashes.has(c.hash) && (
+                        <span
+                          className="rounded-full bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold leading-none text-sky-300 ring-1 ring-sky-500/35"
+                          title="Unpushed local commit — click Push origin to send to GitHub"
+                        >
+                          ↑
+                        </span>
+                      )}
+                      <div className="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -936,6 +1066,7 @@ export const HistoryPane: React.FC<Props> = ({
                       >
                         <RotateCcw size={11} />
                       </button>
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 truncate text-[10px] text-zinc-500">

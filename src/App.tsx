@@ -1,28 +1,30 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Download, ExternalLink } from "lucide-react";
-import { AboutModal } from "./components/AboutModal";
-import { ActionsPane } from "./components/ActionsPane";
-import { BranchesPane } from "./components/BranchesPane";
-import { BulkModal } from "./components/BulkModal";
 import { ChangesPane } from "./components/ChangesPane";
-import { CheatSheetModal } from "./components/CheatSheetModal";
 import { CommandLogDrawer, type CmdLogEntry } from "./components/CommandLogDrawer";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
-import { CompareModal } from "./components/CompareModal";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { HistoryPane } from "./components/HistoryPane";
-import { IssuesPane } from "./components/IssuesPane";
 import { MenuBar, type MenuGroup } from "./components/MenuBar";
-import { NewRepoModal } from "./components/NewRepoModal";
-import { PrsPane } from "./components/PrsPane";
-import { SettingsModal } from "./components/SettingsModal";
 import { StatusBar } from "./components/StatusBar";
 import { TooltipHost } from "./components/TooltipHost";
 import { TopBar } from "./components/TopBar";
-import { WorkflowsModal } from "./components/WorkflowsModal";
 import { applyZoom, getCurrentZoom, resetZoom } from "./zoom";
+
+// Code-split secondary panes & full-screen views for instant cold startup
+const AboutModal = lazy(() => import("./components/AboutModal").then((m) => ({ default: m.AboutModal })));
+const ActionsPane = lazy(() => import("./components/ActionsPane").then((m) => ({ default: m.ActionsPane })));
+const BranchesPane = lazy(() => import("./components/BranchesPane").then((m) => ({ default: m.BranchesPane })));
+const BulkModal = lazy(() => import("./components/BulkModal").then((m) => ({ default: m.BulkModal })));
+const CheatSheetModal = lazy(() => import("./components/CheatSheetModal").then((m) => ({ default: m.CheatSheetModal })));
+const CompareModal = lazy(() => import("./components/CompareModal").then((m) => ({ default: m.CompareModal })));
+const HistoryPane = lazy(() => import("./components/HistoryPane").then((m) => ({ default: m.HistoryPane })));
+const IssuesPane = lazy(() => import("./components/IssuesPane").then((m) => ({ default: m.IssuesPane })));
+const NewRepoModal = lazy(() => import("./components/NewRepoModal").then((m) => ({ default: m.NewRepoModal })));
+const PrsPane = lazy(() => import("./components/PrsPane").then((m) => ({ default: m.PrsPane })));
+const SettingsModal = lazy(() => import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })));
+const WorkflowsModal = lazy(() => import("./components/WorkflowsModal").then((m) => ({ default: m.WorkflowsModal })));
 import type {
   AppConfig,
   CachedSnapshot,
@@ -155,6 +157,19 @@ export default function App() {
   const [commitNoVerify, setCommitNoVerify] = useState(false);
   const [commitSign, setCommitSign] = useState(false);
   const [openRepoPaths, setOpenRepoPaths] = useState<string[]>([]);
+  // Multi-step reflog-backed session Undo / Redo stack (per active repo)
+  const [undoRedoMap, setUndoRedoMap] = useState<
+    Record<string, { undo: { sha: string; label: string }[]; redo: { sha: string; label: string }[] }>
+  >({});
+  const pushUndoEntry = useCallback((repoPath: string, sha: string, label: string) => {
+    setUndoRedoMap((prev) => {
+      const cur = prev[repoPath] ?? { undo: [], redo: [] };
+      return {
+        ...prev,
+        [repoPath]: { undo: [...cur.undo.slice(-19), { sha, label }], redo: [] },
+      };
+    });
+  }, []);
 
   // Modals & UI density
   const [compact, setCompact] = useState<boolean>(() => {
@@ -623,11 +638,24 @@ export default function App() {
     };
   }, []);
 
+  const handleUndoRef = useRef<() => void>(() => {});
+  const handleRedoRef = useRef<() => void>(() => {});
+
   // Global GitHub Desktop keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "p") {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "z") {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        e.preventDefault();
+        handleRedoRef.current();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === "z") {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        e.preventDefault();
+        handleUndoRef.current();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "p") {
         e.preventDefault();
         setShowPalette((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (k === "k" || k === "p")) {
@@ -1005,6 +1033,7 @@ export default function App() {
           filePaths: selectedFilesList,
         });
       }
+      const prevHead = detail?.commits[0]?.hash;
       const msg = await invoke<string>("commit_changes", {
         path: selectedLocal.path,
         summary: commitSummary,
@@ -1015,6 +1044,9 @@ export default function App() {
         pushAfter,
         account: resolveAccountForRepo(selectedLocal),
       });
+      if (prevHead) {
+        pushUndoEntry(selectedLocal.path, prevHead, commitSummary.trim());
+      }
       notify(msg);
       setCommitSummary("");
       setCommitDesc("");
@@ -1117,6 +1149,112 @@ export default function App() {
     return list;
   }, [compact, toggleCompact, theme, toggleTheme, cfg, accounts, selectedLocal, localRepos, syncLocalOnly, selectLocal]);
 
+  const handleUndo = useCallback(async () => {
+    if (!selectedLocal) return;
+    const repoPath = selectedLocal.path;
+    const stack = undoRedoMap[repoPath];
+    const runReset = async (targetSha: string, label: string, curHead?: string) => {
+      try {
+        await invoke<string>("reset_to_ref", {
+          path: repoPath,
+          targetRef: targetSha,
+          mode: "soft",
+        });
+        if (stack && curHead) {
+          setUndoRedoMap((prev) => {
+            const c = prev[repoPath] ?? { undo: [], redo: [] };
+            return {
+              ...prev,
+              [repoPath]: {
+                undo: c.undo.slice(0, -1),
+                redo: [...c.redo, { sha: curHead, label }],
+              },
+            };
+          });
+        }
+        notify(`Undid: ${label}`);
+        await refreshOne(repoPath);
+      } catch (err) {
+        notify(`Undo failed: ${String(err)}`);
+      }
+    };
+
+    const top = stack?.undo[stack.undo.length - 1];
+    const curHead = detail?.commits[0]?.hash;
+    const pushed = await invoke<boolean>("is_head_pushed", { path: repoPath }).catch(() => false);
+
+    if (top) {
+      if (pushed) {
+        setConfirmState({
+          title: "Undo already-pushed commit?",
+          description: `HEAD is already on the remote branch. Soft-resetting back past "${top.label}" will require a force-push to update origin.`,
+          confirmLabel: "Undo (Soft Reset)",
+          danger: true,
+          onConfirm: () => runReset(top.sha, top.label, curHead),
+        });
+      } else {
+        await runReset(top.sha, top.label, curHead);
+      }
+      return;
+    }
+
+    // Fallback to classic undo_last_commit with pushed-history guardrail
+    const fallbackUndo = async () => {
+      try {
+        notify(await invoke<string>("undo_last_commit", { path: repoPath }));
+        await refreshOne(repoPath);
+      } catch (e) {
+        notify(String(e));
+      }
+    };
+    if (pushed) {
+      setConfirmState({
+        title: "Undo already-pushed commit?",
+        description: "HEAD is already on the remote branch. Undoing it will require a force-push to update origin.",
+        confirmLabel: "Undo Last Commit",
+        danger: true,
+        onConfirm: fallbackUndo,
+      });
+    } else {
+      await fallbackUndo();
+    }
+  }, [selectedLocal, undoRedoMap, detail?.commits, notify, refreshOne]);
+
+  const handleRedo = useCallback(async () => {
+    if (!selectedLocal) return;
+    const repoPath = selectedLocal.path;
+    const stack = undoRedoMap[repoPath];
+    const top = stack?.redo[stack.redo.length - 1];
+    if (!top) {
+      notify("Nothing to redo");
+      return;
+    }
+    const curHead = detail?.commits[0]?.hash;
+    try {
+      await invoke<string>("reset_to_ref", {
+        path: repoPath,
+        targetRef: top.sha,
+        mode: "soft",
+      });
+      setUndoRedoMap((prev) => {
+        const c = prev[repoPath] ?? { undo: [], redo: [] };
+        return {
+          ...prev,
+          [repoPath]: {
+            undo: curHead ? [...c.undo, { sha: curHead, label: top.label }] : c.undo,
+            redo: c.redo.slice(0, -1),
+          },
+        };
+      });
+      notify(`Redid: ${top.label}`);
+      await refreshOne(repoPath);
+    } catch (err) {
+      notify(`Redo failed: ${String(err)}`);
+    }
+  }, [selectedLocal, undoRedoMap, detail?.commits, notify, refreshOne]);
+  handleUndoRef.current = handleUndo;
+  handleRedoRef.current = handleRedo;
+
   const menuGroups = useMemo<MenuGroup[]>(
     () => [
       {
@@ -1135,13 +1273,15 @@ export default function App() {
         items: [
           {
             label: "Undo Last Commit",
+            shortcut: "Ctrl+Z",
             disabled: !selectedLocal,
-            onClick: () => {
-              if (!selectedLocal) return;
-              invoke<string>("undo_last_commit", { path: selectedLocal.path })
-                .then((m) => { notify(m); refreshOne(selectedLocal.path); })
-                .catch((e) => notify(String(e)));
-            },
+            onClick: handleUndo,
+          },
+          {
+            label: "Redo",
+            shortcut: "Ctrl+Shift+Z",
+            disabled: !selectedLocal || !(undoRedoMap[selectedLocal.path]?.redo.length),
+            onClick: handleRedo,
           },
           { divider: true },
           {
@@ -1546,6 +1686,7 @@ export default function App() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-hidden">
+            <Suspense fallback={null}>
             {view === "changes" && (
               <ChangesPane
                 repo={selectedLocal}
@@ -1628,6 +1769,7 @@ export default function App() {
                   onOpenCompare={() => setShowCompare(true)}
                   dirtyCount={detail?.files.length ?? 0}
                   stagedCount={(detail?.files ?? []).filter((f) => f.staged).length}
+                  aheadCount={selectedLocal.ahead}
                   onJumpToChanges={() => setView("changes")}
                   compact={compact}
                   notify={notify}
@@ -1701,11 +1843,13 @@ export default function App() {
                 />
               </div>
             )}
+            </Suspense>
           </div>
         </div>
       )}
 
-      {/* Modals */}
+      {/* Modals (lazy-loaded chunks) */}
+      <Suspense fallback={null}>
       <BulkModal
         open={showBulk}
         onClose={() => setShowBulk(false)}
@@ -1810,6 +1954,7 @@ export default function App() {
           notify={notify}
         />
       )}
+      </Suspense>
 
       <CommandPalette
         open={showPalette}

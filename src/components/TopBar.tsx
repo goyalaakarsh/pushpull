@@ -156,6 +156,7 @@ export const TopBar: React.FC<Props> = ({
   const [repoFilter, setRepoFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "dirty" | "ahead" | "behind" | "remote">("all");
   const [branchFilter, setBranchFilter] = useState("");
+  const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
   const openRepoMenu = (e: React.MouseEvent, r: LocalRepo, pinned: boolean) => {
@@ -327,9 +328,9 @@ export const TopBar: React.FC<Props> = ({
   const syncTitle = canPublish
     ? "Publish branch"
     : shouldPull
-    ? `Pull origin (${selectedLocal!.behind}↓)`
+    ? "Pull origin"
     : shouldPush
-    ? `Push origin (${selectedLocal!.ahead}↑)`
+    ? "Push origin"
     : "Fetch origin";
 
   const syncSubtitle = canPublish
@@ -337,7 +338,7 @@ export const TopBar: React.FC<Props> = ({
     : shouldPull
     ? "Fast-forward pull"
     : shouldPush
-    ? `${selectedLocal!.ahead} commit${selectedLocal!.ahead === 1 ? "" : "s"} to push`
+    ? formatRelativeFetch(lastFetchedTs)
     : formatRelativeFetch(lastFetchedTs);
 
   const syncAction = canPublish
@@ -907,45 +908,97 @@ export const TopBar: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 3. SMART SYNC BUTTON (Fetch / Pull / Push / Publish) */}
-      <div className="h-full border-r border-zinc-800">
+      {/* 3. SMART SYNC BUTTON (Fetch / Pull / Push / Publish + GitHub Desktop pill & split menu) */}
+      <div className="relative flex h-full border-r border-zinc-800">
         {selectedLocal && hasRemote ? (
-          <button
-            disabled={actionBusy}
-            onClick={() => onAction(syncAction)}
-            aria-busy={actionBusy}
-            className={`flex h-full min-w-[195px] items-center gap-2.5 px-3.5 text-left transition ${
-              actionBusy
-                ? "pp-shimmer-btn cursor-wait text-sky-100"
-                : canPublish || shouldPull || shouldPush
-                ? "bg-sky-600/15 hover:bg-sky-600/25"
-                : "hover:bg-zinc-800/70"
-            }`}
-          >
-            {actionBusy ? (
-              <RefreshCw size={14} className="shrink-0 animate-spin text-sky-300" />
-            ) : canPublish ? (
-              <Upload size={14} className="shrink-0 text-sky-400" />
-            ) : shouldPull ? (
-              <ArrowDown size={14} className="shrink-0 text-sky-400" />
-            ) : shouldPush ? (
-              <ArrowUp size={14} className="shrink-0 text-sky-400" />
-            ) : (
-              <RefreshCw size={14} className="shrink-0 text-zinc-400" />
-            )}
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold leading-4 text-zinc-100">
-                {actionBusy ? syncVerb : syncTitle}
+          <>
+            <button
+              disabled={actionBusy}
+              onClick={() => onAction(syncAction)}
+              aria-busy={actionBusy}
+              className={`flex h-full min-w-[195px] items-center justify-between gap-3 px-3.5 text-left transition ${
+                actionBusy
+                  ? "pp-shimmer-btn cursor-wait text-sky-100"
+                  : canPublish || shouldPull || shouldPush
+                  ? "bg-sky-600/15 hover:bg-sky-600/25"
+                  : "hover:bg-zinc-800/70"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                {actionBusy ? (
+                  <RefreshCw size={14} className="shrink-0 animate-spin text-sky-300" />
+                ) : canPublish ? (
+                  <Upload size={14} className="shrink-0 text-sky-400" />
+                ) : shouldPull ? (
+                  <ArrowDown size={14} className="shrink-0 text-sky-400" />
+                ) : shouldPush ? (
+                  <ArrowUp size={14} className="shrink-0 text-sky-400" />
+                ) : (
+                  <RefreshCw size={14} className="shrink-0 text-zinc-400" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-semibold leading-4 text-zinc-100">
+                    {actionBusy ? syncVerb : syncTitle}
+                  </div>
+                  <div
+                    className={`truncate text-[10px] leading-3 ${
+                      actionBusy ? "text-sky-200/80" : "text-zinc-500"
+                    }`}
+                  >
+                    {actionBusy ? "Working with origin…" : syncSubtitle}
+                  </div>
+                </div>
               </div>
-              <div
-                className={`text-[10px] leading-3 ${
-                  actionBusy ? "text-sky-200/80" : "text-zinc-500"
-                }`}
+              {!actionBusy && (shouldPush || shouldPull) && (
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold leading-none ${
+                    shouldPull
+                      ? "bg-rose-500/20 text-rose-300"
+                      : "bg-zinc-800/90 text-sky-300 ring-1 ring-sky-500/30"
+                  }`}
+                >
+                  {shouldPull ? `${selectedLocal.behind} ↓` : `${selectedLocal.ahead} ↑`}
+                </span>
+              )}
+            </button>
+
+            {(shouldPush || shouldPull) && !actionBusy && (
+              <button
+                onClick={() => setSyncMenuOpen((v) => !v)}
+                aria-label="More sync actions"
+                aria-expanded={syncMenuOpen}
+                className="flex h-full items-center border-l border-zinc-800/80 bg-sky-600/10 px-2 text-zinc-400 transition hover:bg-sky-600/25 hover:text-zinc-100"
               >
-                {actionBusy ? "Working with origin…" : syncSubtitle}
-              </div>
-            </div>
-          </button>
+                <ChevronDown size={13} />
+              </button>
+            )}
+
+            {syncMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setSyncMenuOpen(false)}
+                />
+                <div className="absolute right-0 top-full z-50 mt-0.5 w-60 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 py-1 shadow-2xl">
+                  <button
+                    onClick={() => {
+                      setSyncMenuOpen(false);
+                      onAction("fetch");
+                    }}
+                    className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition hover:bg-zinc-800"
+                  >
+                    <RefreshCw size={13} className="mt-0.5 shrink-0 text-sky-400" />
+                    <div>
+                      <div className="text-xs font-semibold text-zinc-100">Fetch origin</div>
+                      <div className="text-[10.5px] text-zinc-400">
+                        Fetch the latest changes from origin
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </>
+            )}
+          </>
         ) : (
           <div className="flex h-full items-center px-3.5 text-[11px] text-zinc-500">
             Local repository

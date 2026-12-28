@@ -910,6 +910,11 @@ async fn bisect_reset(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn is_head_pushed(path: String) -> Result<bool, String> {
+    bg(move || git_ops::is_head_pushed(&path)).await
+}
+
+#[tauri::command]
 async fn load_custom_workflows(path: String) -> Result<Option<String>, String> {
     bg(move || git_ops::load_custom_workflows(&path)).await
 }
@@ -1415,6 +1420,7 @@ pub fn run() {
             bisect_start,
             bisect_mark,
             bisect_reset,
+            is_head_pushed,
             load_custom_workflows,
             run_workflow_command,
             stash_list_detailed,
