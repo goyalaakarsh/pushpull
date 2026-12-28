@@ -881,6 +881,49 @@ async fn cancel_workflow_run(
 }
 
 #[tauri::command]
+async fn get_run_jobs(
+    path: String,
+    run_id: i64,
+    account: Option<String>,
+) -> Result<Vec<git_ops::WorkflowJobItem>, String> {
+    bg_res(move || git_ops::get_run_jobs(&path, run_id, account.as_deref())).await
+}
+
+#[tauri::command]
+async fn bisect_status(path: String) -> Result<bool, String> {
+    bg(move || git_ops::bisect_status(&path)).await
+}
+
+#[tauri::command]
+async fn bisect_start(path: String, bad: String, good: String) -> Result<String, String> {
+    bg_res(move || git_ops::bisect_start(&path, &bad, &good)).await
+}
+
+#[tauri::command]
+async fn bisect_mark(path: String, verdict: String) -> Result<String, String> {
+    bg_res(move || git_ops::bisect_mark(&path, &verdict)).await
+}
+
+#[tauri::command]
+async fn bisect_reset(path: String) -> Result<String, String> {
+    bg_res(move || git_ops::bisect_reset(&path)).await
+}
+
+#[tauri::command]
+async fn load_custom_workflows(path: String) -> Result<Option<String>, String> {
+    bg(move || git_ops::load_custom_workflows(&path)).await
+}
+
+#[tauri::command]
+async fn run_workflow_command(
+    path: String,
+    command: String,
+    account: Option<String>,
+) -> Result<String, String> {
+    bg_res(move || git_ops::run_workflow_command(&path, &command, account.as_deref())).await
+}
+
+#[tauri::command]
 async fn stash_list_detailed(path: String) -> Result<Vec<git_ops::StashItem>, String> {
     bg(move || git_ops::stash_list_detailed(&path)).await
 }
@@ -1367,6 +1410,13 @@ pub fn run() {
             get_run_failed_log,
             rerun_workflow_run,
             cancel_workflow_run,
+            get_run_jobs,
+            bisect_status,
+            bisect_start,
+            bisect_mark,
+            bisect_reset,
+            load_custom_workflows,
+            run_workflow_command,
             stash_list_detailed,
             stash_apply_at,
             stash_pop_at,

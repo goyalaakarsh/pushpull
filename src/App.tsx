@@ -21,6 +21,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { StatusBar } from "./components/StatusBar";
 import { TooltipHost } from "./components/TooltipHost";
 import { TopBar } from "./components/TopBar";
+import { WorkflowsModal } from "./components/WorkflowsModal";
 import { applyZoom, getCurrentZoom, resetZoom } from "./zoom";
 import type {
   AppConfig,
@@ -235,6 +236,7 @@ export default function App() {
   }, []);
   const [showBulk, setShowBulk] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
+  const [showWorkflows, setShowWorkflows] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showCmdLog, setShowCmdLog] = useState(false);
   const [cmdLog, setCmdLog] = useState<CmdLogEntry[]>([]);
@@ -659,6 +661,7 @@ export default function App() {
         setShowCreateModal(false);
         setShowBulk(false);
         setShowCompare(false);
+        setShowWorkflows(false);
         setShowAbout(false);
       } else if (e.key === "F5") {
         e.preventDefault();
@@ -1088,6 +1091,7 @@ export default function App() {
         { id: "act-pull", category: "Git", label: `Pull (fast-forward) ${selectedLocal.name}`, run: () => runAction(selectedLocal.path, "pull_ff") },
         { id: "act-push", category: "Git", label: `Push ${selectedLocal.name}`, run: () => runAction(selectedLocal.path, "push") },
         { id: "open-compare", category: "Git", label: "Compare Branches", run: () => setShowCompare(true) },
+      { id: "open-workflows", category: "Git", label: "Workflows & Release Train", run: () => setShowWorkflows(true) },
         { id: "open-vscode", category: "External", label: "Open in VS Code", shortcut: "Ctrl+Shift+A", run: () => { invoke("open_external", { target: selectedLocal.path, kind: "vscode" }); } },
         { id: "open-explorer", category: "External", label: "Show in Explorer", shortcut: "Ctrl+Shift+F", run: () => { invoke("open_external", { target: selectedLocal.path, kind: "explorer" }); } },
         { id: "open-terminal", category: "External", label: "Open PowerShell Terminal", shortcut: "Ctrl+Shift+T", run: () => { invoke("open_external", { target: selectedLocal.path, kind: "terminal" }); } },
@@ -1195,6 +1199,7 @@ export default function App() {
           { label: "Pop Latest Stash", disabled: !selectedLocal, onClick: () => selectedLocal && runAction(selectedLocal.path, "stash_pop") },
           { divider: true },
           { label: "Bulk Operations…", onClick: () => { setShowSettings(false); setShowCheatSheet(false); setShowBulk((v) => !v); } },
+          { label: "Workflows & Release Train…", disabled: !selectedLocal, onClick: () => setShowWorkflows(true) },
           { label: "Refresh All Repositories", shortcut: "F5", onClick: () => syncLocalOnly(cfg, accounts) },
           { divider: true },
           { label: "Open in VS Code", shortcut: "Ctrl+Shift+A", disabled: !selectedLocal, onClick: () => selectedLocal && invoke("open_external", { target: selectedLocal.path, kind: "vscode" }) },
@@ -1794,6 +1799,17 @@ export default function App() {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
+
+      {selectedLocal && (
+        <WorkflowsModal
+          open={showWorkflows}
+          onClose={() => setShowWorkflows(false)}
+          repo={selectedLocal}
+          account={resolveAccountForRepo(selectedLocal)}
+          onDone={() => refreshOne(selectedLocal.path)}
+          notify={notify}
+        />
+      )}
 
       <CommandPalette
         open={showPalette}

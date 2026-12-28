@@ -14,6 +14,22 @@ import {
 } from "lucide-react";
 import type { LocalRepo } from "../types";
 
+export interface WorkflowStepItem {
+  name: string;
+  status: string;
+  conclusion: string;
+  number: number;
+}
+
+export interface WorkflowJobItem {
+  name: string;
+  status: string;
+  conclusion: string;
+  started_at: string;
+  completed_at: string;
+  steps: WorkflowStepItem[];
+}
+
 export interface WorkflowRunItem {
   database_id: number;
   name: string;
@@ -38,6 +54,8 @@ export const ActionsPane: React.FC<Props> = ({ repo, account, notify }) => {
   const [selected, setSelected] = useState<WorkflowRunItem | null>(null);
   const [logText, setLogText] = useState<string | null>(null);
   const [loadingLog, setLoadingLog] = useState(false);
+  const [jobs, setJobs] = useState<WorkflowJobItem[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(false);
   const [runBusy, setRunBusy] = useState(false);
 
   const loadRuns = () => {
@@ -63,7 +81,17 @@ export const ActionsPane: React.FC<Props> = ({ repo, account, notify }) => {
 
   useEffect(() => {
     setLogText(null);
+    setJobs([]);
     if (!selected) return;
+    setLoadingJobs(true);
+    invoke<WorkflowJobItem[]>("get_run_jobs", {
+      path: repo.path,
+      runId: selected.database_id,
+      account: account ?? null,
+    })
+      .then((list) => setJobs(list))
+      .catch(() => setJobs([]))
+      .finally(() => setLoadingJobs(false));
     if (selected.conclusion === "failure" || selected.conclusion === "FAILURE") {
       setLoadingLog(true);
       invoke<string>("get_run_failed_log", {
@@ -243,7 +271,51 @@ export const ActionsPane: React.FC<Props> = ({ repo, account, notify }) => {
                     </button>
                   </div>
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto p-4">
+                <div className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
+                  {/* Stage / Job Flow Cards */}
+                  {loadingJobs ? (
+                    <div className="flex items-center gap-2 text-xs text-zinc-500">
+                      <Loader2 size={12} className="animate-spin" /> Loading pipeline stages…
+                    </div>
+                  ) : jobs.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                        Pipeline Jobs ({jobs.length})
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+                        {jobs.map((j) => (
+                          <div
+                            key={j.name}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-2.5 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5 font-medium text-zinc-100">
+                                {renderIcon(j.status, j.conclusion)}
+                                <span className="truncate">{j.name}</span>
+                              </div>
+                              <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
+                                {j.conclusion || j.status}
+                              </span>
+                            </div>
+                            {j.steps.length > 0 && (
+                              <div className="mt-2 space-y-1 border-t border-zinc-800/70 pt-1.5">
+                                {j.steps.map((s) => (
+                                  <div
+                                    key={s.number}
+                                    className="flex items-center gap-1.5 text-[10px] text-zinc-400"
+                                  >
+                                    {renderIcon(s.status, s.conclusion)}
+                                    <span className="truncate">{s.name}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {loadingLog ? (
                     <div className="flex items-center gap-2 text-xs text-zinc-500">
                       <Loader2 size={13} className="animate-spin" /> Loading failed job logs…

@@ -205,6 +205,19 @@ export const HistoryPane: React.FC<Props> = ({
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [rebaseBase, setRebaseBase] = useState<CommitItem | null>(null);
   const [bodyExpanded, setBodyExpanded] = useState(false);
+  const [bisectActive, setBisectActive] = useState(false);
+  const [bisectOpen, setBisectOpen] = useState(false);
+  const [bisectGood, setBisectGood] = useState("");
+  const [bisectMsg, setBisectMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    invoke<boolean>("bisect_status", { path: repoPath })
+      .then((active) => {
+        setBisectActive(active);
+        if (active) setBisectOpen(true);
+      })
+      .catch(() => {});
+  }, [repoPath]);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [listScrollTop, setListScrollTop] = useState(0);
   const [listHeight, setListHeight] = useState(640);
@@ -564,14 +577,133 @@ export const HistoryPane: React.FC<Props> = ({
         style={{ width: commitsSplit.width }}
       >
         {onOpenCompare && (
-          <button
-            onClick={onOpenCompare}
-            className="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
-            title="Compare any two branches side by side"
-          >
-            <GitBranch size={12} className="shrink-0 text-sky-400" />
-            <span className="truncate">Compare to branch…</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={onOpenCompare}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <GitBranch size={12} className="shrink-0 text-sky-400" />
+              <span className="truncate">Compare to branch…</span>
+            </button>
+            <button
+              onClick={() => setBisectOpen((v) => !v)}
+              aria-pressed={bisectOpen || bisectActive}
+              className={`shrink-0 rounded-md border px-2 py-1.5 text-[10.5px] font-medium transition ${
+                bisectActive
+                  ? "border-amber-500/50 bg-amber-500/20 text-amber-300"
+                  : bisectOpen
+                  ? "border-sky-500/40 bg-sky-600/20 text-sky-300"
+                  : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              }`}
+              title="Interactive Git bisect to find regression commit"
+            >
+              Bisect
+            </button>
+          </div>
+        )}
+        {bisectOpen && (
+          <div className="space-y-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[10.5px]">
+            {!bisectActive ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={bisectGood}
+                  onChange={(e) => setBisectGood(e.target.value)}
+                  placeholder="Known good ref/SHA…"
+                  className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-[10.5px] outline-none focus:border-amber-500"
+                />
+                <button
+                  disabled={!bisectGood.trim()}
+                  onClick={async () => {
+                    try {
+                      const msg = await invoke<string>("bisect_start", {
+                        path: repoPath,
+                        bad: "HEAD",
+                        good: bisectGood.trim(),
+                      });
+                      setBisectActive(true);
+                      setBisectMsg(msg);
+                      await onRefresh();
+                    } catch (err) {
+                      notify(`Bisect start failed: ${String(err)}`);
+                    }
+                  }}
+                  className="shrink-0 rounded bg-amber-600 px-2 py-1 font-medium text-white hover:bg-amber-500 disabled:opacity-40"
+                >
+                  Start
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  onClick={async () => {
+                    try {
+                      setBisectMsg(
+                        await invoke<string>("bisect_mark", { path: repoPath, verdict: "good" })
+                      );
+                      await onRefresh();
+                    } catch (err) {
+                      notify(String(err));
+                    }
+                  }}
+                  className="rounded bg-emerald-600/25 px-2 py-0.5 font-medium text-emerald-300 hover:bg-emerald-600/40"
+                >
+                  Good
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      setBisectMsg(
+                        await invoke<string>("bisect_mark", { path: repoPath, verdict: "bad" })
+                      );
+                      await onRefresh();
+                    } catch (err) {
+                      notify(String(err));
+                    }
+                  }}
+                  className="rounded bg-rose-600/25 px-2 py-0.5 font-medium text-rose-300 hover:bg-rose-600/40"
+                >
+                  Bad
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      setBisectMsg(
+                        await invoke<string>("bisect_mark", { path: repoPath, verdict: "skip" })
+                      );
+                      await onRefresh();
+                    } catch (err) {
+                      notify(String(err));
+                    }
+                  }}
+                  className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-300 hover:bg-zinc-700"
+                >
+                  Skip
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      await invoke<string>("bisect_reset", { path: repoPath });
+                      setBisectActive(false);
+                      setBisectMsg(null);
+                      setBisectOpen(false);
+                      notify("Bisect reset");
+                      await onRefresh();
+                    } catch (err) {
+                      notify(String(err));
+                    }
+                  }}
+                  className="ml-auto rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+                >
+                  Reset
+                </button>
+              </div>
+            )}
+            {bisectMsg && (
+              <div className="max-h-16 overflow-y-auto whitespace-pre-wrap font-mono text-[10px] text-amber-200/90">
+                {bisectMsg}
+              </div>
+            )}
+          </div>
         )}
         <div className="flex items-center gap-1">
           <input

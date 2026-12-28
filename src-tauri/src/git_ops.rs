@@ -3037,6 +3037,178 @@ pub fn cancel_workflow_run(
     }
 }
 
+// ── Wave 7: CI Job Stage Flow, Interactive Bisect & Reusable Workflows ───────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStepItem {
+    pub name: String,
+    pub status: String,
+    pub conclusion: String,
+    pub number: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowJobItem {
+    pub name: String,
+    pub status: String,
+    pub conclusion: String,
+    pub started_at: String,
+    pub completed_at: String,
+    pub steps: Vec<WorkflowStepItem>,
+}
+
+pub fn get_run_jobs(
+    path_str: &str,
+    run_id: i64,
+    account: Option<&str>,
+) -> Result<Vec<WorkflowJobItem>, String> {
+    let out = silent_gh_for(account)
+        .args(["run", "view", &run_id.to_string(), "--json", "jobs"])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("gh run view jobs: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let root: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("parse jobs: {e}"))?;
+    let arr = root
+        .get("jobs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(arr
+        .into_iter()
+        .map(|j| {
+            let steps = j
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(|sarr| {
+                    sarr.iter()
+                        .map(|s| WorkflowStepItem {
+                            name: s.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                            status: s
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            conclusion: s
+                                .get("conclusion")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            number: s.get("number").and_then(Value::as_i64).unwrap_or(0),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            WorkflowJobItem {
+                name: j.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                status: j.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
+                conclusion: j
+                    .get("conclusion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                started_at: j
+                    .get("startedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                completed_at: j
+                    .get("completedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                steps,
+            }
+        })
+        .collect())
+}
+
+pub fn bisect_status(path_str: &str) -> bool {
+    Path::new(path_str).join(".git").join("BISECT_LOG").exists()
+}
+
+pub fn bisect_start(path_str: &str, bad: &str, good: &str) -> Result<String, String> {
+    let out = silent_cmd("git")
+        .args(["bisect", "start", bad.trim(), good.trim()])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("git bisect start: {e}"))?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .trim()
+    .to_string();
+    if out.status.success() {
+        Ok(combined)
+    } else {
+        Err(combined)
+    }
+}
+
+pub fn bisect_mark(path_str: &str, verdict: &str) -> Result<String, String> {
+    let v = match verdict {
+        "good" => "good",
+        "bad" => "bad",
+        "skip" => "skip",
+        _ => return Err("verdict must be good, bad, or skip".into()),
+    };
+    let out = silent_cmd("git")
+        .args(["bisect", v])
+        .current_dir(path_str)
+        .output()
+        .map_err(|e| format!("git bisect {v}: {e}"))?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .trim()
+    .to_string();
+    if out.status.success() {
+        Ok(combined)
+    } else {
+        Err(combined)
+    }
+}
+
+pub fn bisect_reset(path_str: &str) -> Result<String, String> {
+    run_git_checked(path_str, &["bisect", "reset"])
+}
+
+pub fn load_custom_workflows(path_str: &str) -> Option<String> {
+    let p = Path::new(path_str).join(".pushpull").join("workflows.json");
+    std::fs::read_to_string(p).ok()
+}
+
+pub fn run_workflow_command(
+    path_str: &str,
+    command: &str,
+    account: Option<&str>,
+) -> Result<String, String> {
+    let mut cmd = silent_cmd("cmd");
+    cmd.args(["/C", command]).current_dir(path_str);
+    if let Some(acct) = account.filter(|a| !a.is_empty()) {
+        if let Ok(tok_out) = silent_cmd("gh").args(["auth", "token", "--user", acct]).output() {
+            let tok = String::from_utf8_lossy(&tok_out.stdout).trim().to_string();
+            if !tok.is_empty() {
+                cmd.env("GH_TOKEN", tok);
+            }
+        }
+    }
+    let out = cmd.output().map_err(|e| format!("workflow cmd: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(if stdout.is_empty() { "OK".into() } else { stdout })
+    } else {
+        Err(if stderr.is_empty() { stdout } else { stderr })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StashItem {
     pub index: usize,
