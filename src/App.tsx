@@ -144,6 +144,7 @@ export default function App() {
 
   const [prs, setPrs] = useState<PullRequestItem[]>([]);
   const [loadingPrs, setLoadingPrs] = useState(false);
+  const [prsRefreshTick, setPrsRefreshTick] = useState(0);
   const [prError, setPrError] = useState<string | null>(null);
   const [selectedPr, setSelectedPr] = useState<PullRequestItem | null>(null);
   const [prDiff, setPrDiff] = useState<DiffResult | null>(null);
@@ -842,7 +843,7 @@ export default function App() {
     };
   }, [selectedLocalPath]);
 
-  // Load PRs with instant SWR cache
+  // Load PRs with instant SWR cache, live refresh on tick/focus, and auto-poll while open
   useEffect(() => {
     if (view !== "prs" || !selectedLocalPath || !selectedLocal?.remote_url) return;
     let cancelled = false;
@@ -862,6 +863,11 @@ export default function App() {
         if (cancelled) return;
         prsCacheRef.current.set(selectedLocalPath, list);
         setPrs(list);
+        setSelectedPr((prev) => {
+          if (!prev) return prev;
+          const fresh = list.find((p) => p.number === prev.number);
+          return fresh ?? prev;
+        });
       })
       .catch((err) => {
         if (!cancelled && !cachedPrs) {
@@ -874,6 +880,24 @@ export default function App() {
       });
     return () => {
       cancelled = true;
+    };
+  }, [view, selectedLocalPath, selectedLocal?.remote_url, prsRefreshTick]);
+
+  // Refresh PR statuses automatically when returning to PushPull or every 30s on PRs tab
+  useEffect(() => {
+    if (view !== "prs" || !selectedLocalPath || !selectedLocal?.remote_url) return;
+    const bump = () => setPrsRefreshTick((t) => t + 1);
+    const onFocus = () => bump();
+    const onVis = () => {
+      if (document.visibilityState === "visible") bump();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    const timer = window.setInterval(bump, 30_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+      window.clearInterval(timer);
     };
   }, [view, selectedLocalPath, selectedLocal?.remote_url]);
 
@@ -906,7 +930,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedLocalPath, selectedPr, prDiffFull, notify]);
+  }, [selectedLocalPath, selectedPr?.number, prDiffFull, notify]);
 
   // Load file diff with instant SWR cache (0ms file switching!)
   useEffect(() => {
@@ -1486,6 +1510,8 @@ export default function App() {
         onRefreshAll={() => {
           syncLocalOnly(cfg, accounts);
           syncRemoteRepos(accounts, localRepos);
+          prsCacheRef.current.clear();
+          setPrsRefreshTick((t) => t + 1);
         }}
         onNewRepo={() => setShowCreateModal(true)}
         onOpenBulk={() => {
@@ -1812,7 +1838,11 @@ export default function App() {
                     persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
                   }
                   onLoadFullDiff={() => setCommitDiffFull(true)}
-                  onRefresh={() => refreshOne(selectedLocal.path)}
+                  onRefresh={async () => {
+                    prsCacheRef.current.delete(selectedLocal.path);
+                    setPrsRefreshTick((t) => t + 1);
+                    await refreshOne(selectedLocal.path);
+                  }}
                   onOpenCompare={() => setShowCompare(true)}
                   dirtyCount={detail?.files.length ?? 0}
                   stagedCount={(detail?.files ?? []).filter((f) => f.staged).length}
@@ -1834,7 +1864,11 @@ export default function App() {
                   remoteBranches={detail?.remote_branches ?? []}
                   stashes={detail?.stashes ?? []}
                   onAction={(act) => runAction(selectedLocal.path, act)}
-                  onRefresh={() => refreshOne(selectedLocal.path)}
+                  onRefresh={async () => {
+                    prsCacheRef.current.delete(selectedLocal.path);
+                    setPrsRefreshTick((t) => t + 1);
+                    await refreshOne(selectedLocal.path);
+                  }}
                   notify={notify}
                   askConfirm={setConfirmState}
                 />
@@ -1864,7 +1898,11 @@ export default function App() {
                     persistConfig({ ...cfg, diff_wrap: !cfg.diff_wrap })
                   }
                   onLoadFullDiff={() => setPrDiffFull(true)}
-                  onRefresh={() => refreshOne(selectedLocal.path)}
+                  onRefresh={async () => {
+                    prsCacheRef.current.delete(selectedLocal.path);
+                    setPrsRefreshTick((t) => t + 1);
+                    await refreshOne(selectedLocal.path);
+                  }}
                   notify={notify}
                 />
               </div>

@@ -3,263 +3,1213 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PushPull | git, without the friction.</title>
+    <title>PushPull | Git, without the friction.</title>
+    <meta
+      name="description"
+      content="Fast, lightweight 3.97 MB multi-account Git and GitHub desktop client for Windows built with Tauri v2, Rust, and React."
+    />
     <link rel="icon" type="image/png" href="logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <style>
-      *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body {
-        height: 100%;
-        overflow: hidden;
-        background: #0c0d0c;
-        color: #edf1ed;
-        font-family: "Instrument Sans", system-ui, -apple-system, sans-serif;
-        -webkit-font-smoothing: antialiased;
+      :root {
+        --bg: #0f100f;
+        --surface: #161816;
+        --surface-2: #1c1f1c;
+        --elevated: #2d322d;
+        --hairline: #222622;
+        --hairline-strong: #2f352f;
+        --text: #edf1ed;
+        --text-secondary: #9aa29a;
+        --text-muted: #6c746c;
+        --accent: #3b82f6;
+        --accent-deep: #2563eb;
+        --accent-bright: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.14);
+        --accent-border: rgba(59, 130, 246, 0.3);
+        --positive: #34d399;
+        --font-sans: "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+        --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       }
+
+      *,
+      *::before,
+      *::after {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+        background: var(--bg);
+        color: var(--text);
+        color-scheme: dark;
+      }
+
       body {
-        position: relative;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        height: 100dvh;
-        padding: 20px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        line-height: 1.55;
+        overflow-x: hidden;
       }
-      .bg-grid {
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      img {
+        display: block;
+        max-width: 100%;
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+      }
+      ::-webkit-scrollbar-track {
+        background: var(--bg);
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #272b27;
+        border-radius: 999px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: #363c36;
+      }
+
+      .container {
+        width: 100%;
+        max-width: 1140px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Subtle background grid and glow */
+      .bg-layer {
         position: fixed;
         inset: 0;
-        background-image:
-          linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px),
-          linear-gradient(to bottom, rgba(255,255,255,0.03) 1px, transparent 1px);
-        background-size: 44px 44px;
-        mask-image: radial-gradient(circle at 50% 42%, black 10%, transparent 74%);
-        -webkit-mask-image: radial-gradient(circle at 50% 42%, black 10%, transparent 74%);
         pointer-events: none;
+        z-index: 0;
+        overflow: hidden;
+      }
+      .bg-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+        background-size: 48px 48px;
+        mask-image: radial-gradient(ellipse 75% 55% at 50% 0%, black 12%, transparent 78%);
+        -webkit-mask-image: radial-gradient(ellipse 75% 55% at 50% 0%, black 12%, transparent 78%);
       }
       .bg-glow {
-        position: fixed;
-        top: 28%;
+        position: absolute;
+        top: -120px;
         left: 50%;
-        width: 560px;
-        height: 560px;
-        transform: translate(-50%, -50%);
-        background: radial-gradient(circle, rgba(59,130,246,0.16) 0%, rgba(59,130,246,0.03) 42%, transparent 70%);
-        filter: blur(30px);
-        pointer-events: none;
+        width: 900px;
+        height: 520px;
+        transform: translateX(-50%);
+        background: radial-gradient(
+          ellipse at center,
+          rgba(59, 130, 246, 0.16) 0%,
+          rgba(59, 130, 246, 0.04) 44%,
+          transparent 72%
+        );
+        filter: blur(28px);
       }
-      .card {
-        position: relative;
-        z-index: 1;
-        max-width: 580px;
-        width: 100%;
-        text-align: center;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
+
+      /* Sticky Navbar */
+      .nav {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: rgba(15, 16, 15, 0.82);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--hairline);
       }
-      .logo-shell {
-        width: 72px;
-        height: 72px;
-        border-radius: 20px;
-        padding: 7px;
-        background: linear-gradient(160deg, rgba(255,255,255,0.08), rgba(255,255,255,0.02));
-        border: 1px solid rgba(59,130,246,0.3);
-        box-shadow:
-          0 16px 40px rgba(0,0,0,0.55),
-          0 0 0 1px rgba(255,255,255,0.04) inset,
-          0 0 36px rgba(59,130,246,0.15);
-        margin-bottom: 16px;
+      .nav-inner {
+        height: 60px;
         display: flex;
         align-items: center;
-        justify-content: center;
+        justify-content: space-between;
+        gap: 16px;
       }
-      .logo-shell img {
-        width: 100%;
-        height: 100%;
-        border-radius: 13px;
-        object-fit: contain;
-        display: block;
-      }
-      .badge {
+      .brand {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 11px;
-        font-weight: 500;
-        color: #9aa29a;
-        padding: 4px 11px;
-        border-radius: 999px;
-        background: rgba(255,255,255,0.03);
-        border: 1px solid rgba(255,255,255,0.08);
-        margin-bottom: 12px;
-      }
-      .badge-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: #3b82f6;
-        box-shadow: 0 0 8px #3b82f6;
-      }
-      h1 {
-        font-size: 34px;
-        font-weight: 700;
-        letter-spacing: -0.035em;
-        line-height: 1.06;
-        margin-bottom: 6px;
-      }
-      .tagline {
-        font-size: 14.5px;
-        font-weight: 500;
-        color: #3b82f6;
-        letter-spacing: -0.01em;
-        margin-bottom: 8px;
-      }
-      .desc {
-        font-size: 13.5px;
-        line-height: 1.55;
-        color: #8f968f;
-        max-width: 440px;
-        margin-bottom: 22px;
-      }
-      .actions {
-        display: flex;
         gap: 10px;
-        justify-content: center;
-        flex-wrap: wrap;
-        margin-bottom: 26px;
+        font-weight: 700;
+        font-size: 15px;
+        letter-spacing: -0.02em;
       }
+      .brand img {
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+      }
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        font-size: 13.5px;
+        color: var(--text-secondary);
+      }
+      .nav-links a:hover {
+        color: var(--text);
+      }
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      /* Buttons */
       .btn {
         display: inline-flex;
         align-items: center;
+        justify-content: center;
         gap: 8px;
-        padding: 10px 20px;
+        padding: 10px 18px;
         border-radius: 10px;
-        font-size: 13px;
+        font-size: 13.5px;
         font-weight: 600;
-        text-decoration: none;
         letter-spacing: -0.01em;
-        transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+        transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+        white-space: nowrap;
       }
-      .btn:hover { transform: translateY(-1px); }
+      .btn:hover {
+        transform: translateY(-1px);
+      }
+      .btn-sm {
+        padding: 7px 13px;
+        font-size: 12.5px;
+        border-radius: 8px;
+      }
       .btn-primary {
-        background: #3b82f6;
-        color: #0b0c0b;
-        box-shadow: 0 8px 24px rgba(59,130,246,0.26);
+        background: var(--accent);
+        color: #08111f;
+        box-shadow: 0 8px 24px rgba(59, 130, 246, 0.24);
       }
-      .btn-primary:hover { opacity: 0.92; }
+      .btn-primary:hover {
+        background: var(--accent-bright);
+      }
       .btn-secondary {
-        background: rgba(255,255,255,0.04);
-        color: #edf1ed;
-        border: 1px solid rgba(255,255,255,0.1);
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--hairline-strong);
       }
-      .btn-secondary:hover { background: rgba(255,255,255,0.08); }
-      .features {
-        width: 100%;
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+      .btn-secondary:hover {
+        background: var(--surface-2);
+        border-color: #3d453d;
+      }
+      .btn-ghost {
+        color: var(--text-secondary);
+        padding: 7px 10px;
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+      .btn-ghost:hover {
+        color: var(--text);
+      }
+
+      /* Content Wrapper */
+      main,
+      footer {
+        position: relative;
+        z-index: 1;
+      }
+
+      /* Hero */
+      .hero {
+        padding: 72px 0 40px;
+        text-align: center;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
         gap: 8px;
-        text-align: left;
+        padding: 5px 13px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        background: var(--surface);
+        border: 1px solid var(--hairline-strong);
+        margin-bottom: 22px;
       }
-      .feat {
-        padding: 11px 13px;
-        border-radius: 11px;
-        background: rgba(255,255,255,0.025);
-        border: 1px solid rgba(255,255,255,0.065);
+      .pill-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--accent);
+        box-shadow: 0 0 10px var(--accent);
       }
-      .feat-title {
+      .hero h1 {
+        font-size: clamp(2.45rem, 5.6vw, 4.1rem);
+        font-weight: 700;
+        letter-spacing: -0.04em;
+        line-height: 1.04;
+        max-width: 820px;
+        margin: 0 auto 14px;
+      }
+      .hero-accent {
+        color: var(--accent-bright);
+      }
+      .hero-sub {
+        font-size: clamp(1rem, 1.8vw, 1.15rem);
+        line-height: 1.6;
+        color: var(--text-secondary);
+        max-width: 610px;
+        margin: 0 auto 28px;
+      }
+      .hero-actions {
         display: flex;
         align-items: center;
-        gap: 7px;
-        font-size: 12.5px;
-        font-weight: 600;
-        color: #e4e8e4;
-        margin-bottom: 3px;
+        justify-content: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 36px;
       }
-      .feat-dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 999px;
-        background: #3b82f6;
-        flex-shrink: 0;
+
+      /* Stats Strip */
+      .stats-row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1px;
+        background: var(--hairline);
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        overflow: hidden;
+        max-width: 760px;
+        margin: 0 auto 56px;
       }
-      .feat-sub {
-        font-size: 11.5px;
-        line-height: 1.4;
-        color: #818881;
-      }
-      .footer {
-        position: fixed;
-        bottom: 16px;
-        left: 0;
-        right: 0;
+      .stat {
+        background: var(--surface);
+        padding: 16px 14px;
         text-align: center;
+      }
+      .stat-val {
+        font-family: var(--font-mono);
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--text);
+        letter-spacing: -0.02em;
+      }
+      .stat-lbl {
+        font-size: 11.5px;
+        color: var(--text-muted);
+        margin-top: 2px;
+      }
+
+      /* Framed App Screenshot */
+      .showcase-wrap {
+        position: relative;
+        margin-bottom: 92px;
+      }
+      .showcase-glow {
+        position: absolute;
+        inset: -24px 6% 20%;
+        background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.18), transparent 70%);
+        filter: blur(42px);
+        pointer-events: none;
+        z-index: 0;
+      }
+      .app-frame {
+        position: relative;
+        z-index: 1;
+        border-radius: 16px;
+        overflow: hidden;
+        background: #0a0b0a;
+        border: 1px solid var(--hairline-strong);
+        box-shadow:
+          0 32px 80px rgba(0, 0, 0, 0.65),
+          0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+      }
+      .frame-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: #141614;
+        border-bottom: 1px solid var(--hairline);
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+      .frame-dots {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .frame-dots span {
+        width: 9px;
+        height: 9px;
+        border-radius: 999px;
+        background: #2b302b;
+      }
+      .frame-title {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-secondary);
+      }
+      .frame-caption {
+        margin-top: 14px;
+        text-align: center;
+        font-size: 12.5px;
+        color: var(--text-muted);
+      }
+
+      /* Section Headers */
+      section {
+        padding: 80px 0;
+      }
+      .section-border {
+        border-top: 1px solid var(--hairline);
+      }
+      .section-head {
+        max-width: 660px;
+        margin-bottom: 44px;
+      }
+      .section-head.center {
+        text-align: center;
+        margin-left: auto;
+        margin-right: auto;
+      }
+      .eyebrow {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        font-weight: 500;
+        text-transform: uppercase;
+        letter-spacing: 0.09em;
+        color: var(--accent-bright);
+        margin-bottom: 10px;
+      }
+      h2 {
+        font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.12;
+        margin-bottom: 12px;
+      }
+      .section-desc {
+        font-size: 15px;
+        color: var(--text-secondary);
+        line-height: 1.62;
+      }
+
+      /* Feature Grid */
+      .feat-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .feat-card {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        padding: 24px;
+        transition: border-color 0.16s ease, background 0.16s ease;
+      }
+      .feat-card:hover {
+        border-color: var(--accent-border);
+        background: var(--surface-2);
+      }
+      .feat-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        color: var(--accent-bright);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 16px;
+      }
+      .feat-card h3 {
+        font-size: 15.5px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        margin-bottom: 7px;
+        color: var(--text);
+      }
+      .feat-card p {
+        font-size: 13.5px;
+        line-height: 1.58;
+        color: var(--text-secondary);
+      }
+
+      /* Alternating Showcase Rows */
+      .split-row {
+        display: grid;
+        grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+        gap: 44px;
+        align-items: center;
+      }
+      .split-row + .split-row {
+        margin-top: 84px;
+      }
+      .split-row.reverse .split-copy {
+        order: 2;
+      }
+      .split-row.reverse .split-media {
+        order: 1;
+      }
+      .split-copy h3 {
+        font-size: clamp(1.4rem, 2.4vw, 1.85rem);
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        line-height: 1.18;
+        margin-bottom: 12px;
+      }
+      .split-copy p {
+        font-size: 14.5px;
+        line-height: 1.65;
+        color: var(--text-secondary);
+        margin-bottom: 18px;
+      }
+      .check-list {
+        list-style: none;
+        display: grid;
+        gap: 10px;
+      }
+      .check-list li {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        font-size: 13.5px;
+        color: #c3cac3;
+      }
+      .check-icon {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent-bright);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        margin-top: 2px;
+      }
+
+      /* Code/Panel Card for Visual Balance */
+      .panel-card {
+        background: var(--surface);
+        border: 1px solid var(--hairline-strong);
+        border-radius: 14px;
+        overflow: hidden;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+      .panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        background: #141614;
+        border-bottom: 1px solid var(--hairline);
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-secondary);
+      }
+      .panel-body {
+        padding: 18px;
+        display: grid;
+        gap: 10px;
+      }
+      .wf-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #111311;
+        border: 1px solid var(--hairline);
+      }
+      .wf-name {
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .wf-desc {
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+      .wf-tag {
+        font-family: var(--font-mono);
         font-size: 11px;
-        color: #5b625b;
-        padding: 0 16px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: var(--accent-soft);
+        color: var(--accent-bright);
+        border: 1px solid var(--accent-border);
+        white-space: nowrap;
       }
-      .footer a {
-        color: #9aa29a;
-        text-decoration: none;
-        border-bottom: 1px solid rgba(255,255,255,0.14);
-        padding-bottom: 1px;
+      .wf-tag.ok {
+        background: rgba(52, 211, 153, 0.12);
+        color: #6ee7b7;
+        border-color: rgba(52, 211, 153, 0.25);
       }
-      .footer a:hover { color: #edf1ed; }
-      @media (max-width: 520px) {
-        .features { grid-template-columns: 1fr; gap: 6px; }
-        .feat { padding: 8px 11px; }
-        .logo-shell { width: 58px; height: 58px; border-radius: 16px; margin-bottom: 12px; }
-        h1 { font-size: 28px; }
-        .desc { margin-bottom: 16px; font-size: 12.5px; }
-        .actions { margin-bottom: 16px; }
+
+      /* 3-Step Strip */
+      .steps-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .step-card {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        padding: 24px;
+      }
+      .step-num {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--accent-bright);
+        margin-bottom: 10px;
+      }
+      .step-card h3 {
+        font-size: 15.5px;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+      .step-card p {
+        font-size: 13.5px;
+        color: var(--text-secondary);
+        line-height: 1.55;
+      }
+
+      /* Shortcuts Grid */
+      .shortcuts-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .sc-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 13px 16px;
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 11px;
+        font-size: 13px;
+        color: var(--text-secondary);
+      }
+      kbd {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--text);
+        background: #1d201d;
+        border: 1px solid var(--hairline-strong);
+        border-bottom-width: 2px;
+        padding: 3px 7px;
+        border-radius: 6px;
+        white-space: nowrap;
+      }
+
+      /* Comparison Table */
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        background: var(--surface);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 680px;
+        font-size: 13px;
+      }
+      th,
+      td {
+        padding: 13px 16px;
+        text-align: left;
+        border-bottom: 1px solid var(--hairline);
+      }
+      th {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        background: #141614;
+      }
+      th.highlight,
+      td.highlight {
+        background: rgba(59, 130, 246, 0.06);
+        color: var(--text);
+      }
+      th.highlight {
+        color: var(--accent-bright);
+      }
+      tr:last-child td {
+        border-bottom: none;
+      }
+      td {
+        color: var(--text-secondary);
+      }
+      td:first-child {
+        color: var(--text);
+        font-weight: 500;
+      }
+      .yes {
+        color: var(--positive);
+        font-weight: 600;
+      }
+
+      /* Final CTA */
+      .cta-box {
+        background: linear-gradient(180deg, rgba(59, 130, 246, 0.09), rgba(22, 24, 22, 0.96));
+        border: 1px solid var(--accent-border);
+        border-radius: 20px;
+        padding: 56px 28px;
+        text-align: center;
+      }
+      .cta-box img {
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        margin: 0 auto 18px;
+        box-shadow: 0 12px 32px rgba(59, 130, 246, 0.25);
+      }
+      .cta-box h2 {
+        margin-bottom: 10px;
+      }
+      .cta-box p {
+        font-size: 15px;
+        color: var(--text-secondary);
+        max-width: 520px;
+        margin: 0 auto 26px;
+      }
+      .cta-note {
+        margin-top: 18px;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--hairline);
+        padding: 28px 0 36px;
+        font-size: 12.5px;
+        color: var(--text-muted);
+      }
+      .footer-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .footer-links {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+      }
+      .footer-links a:hover {
+        color: var(--text);
+      }
+
+      @media (max-width: 960px) {
+        .feat-grid,
+        .steps-grid,
+        .shortcuts-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .split-row {
+          grid-template-columns: 1fr;
+          gap: 28px;
+        }
+        .split-row.reverse .split-copy,
+        .split-row.reverse .split-media {
+          order: unset;
+        }
+      }
+      @media (max-width: 680px) {
+        .nav-links {
+          display: none;
+        }
+        .stats-row {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .feat-grid,
+        .steps-grid,
+        .shortcuts-grid {
+          grid-template-columns: 1fr;
+        }
+        .hero {
+          padding-top: 52px;
+        }
+        section {
+          padding: 60px 0;
+        }
       }
     </style>
   </head>
   <body>
-    <div class="bg-grid"></div>
-    <div class="bg-glow"></div>
-    <main class="card">
-      <div class="logo-shell">
-        <img src="logo.png" alt="PushPull logo" />
-      </div>
-      <div class="badge">
-        <span class="badge-dot"></span>
-        <span>Windows 10/11 · Tauri v2 + Rust · 3.97 MB</span>
-      </div>
-      <h1>PushPull</h1>
-      <p class="tagline">git, without the friction.</p>
-      <p class="desc">Multi-account Git & GitHub desktop client with PRs, Issues, Actions, line-level staging, PDF/Office diffs, and Light/Dark themes — in under 4 MB.</p>
-      <div class="actions">
-        <a class="btn btn-primary" href="https://github.com/goyalaakarsh/pushpull/releases/latest">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Download .exe
+    <div class="bg-layer" aria-hidden="true">
+      <div class="bg-grid"></div>
+      <div class="bg-glow"></div>
+    </div>
+
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="#" class="brand">
+          <img src="logo.png" alt="PushPull icon" />
+          <span>PushPull</span>
         </a>
-        <a class="btn btn-secondary" href="https://github.com/goyalaakarsh/pushpull">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
-          View Source
-        </a>
-      </div>
-      <div class="features">
-        <div class="feat">
-          <div class="feat-title"><span class="feat-dot"></span>Multi-Account GH</div>
-          <div class="feat-sub">Parallel GH_TOKEN accounts + auto identity fix.</div>
-        </div>
-        <div class="feat">
-          <div class="feat-title"><span class="feat-dot"></span>PRs, Issues & Actions</div>
-          <div class="feat-sub">Edit PRs, job steps, retry failed & live logs.</div>
-        </div>
-        <div class="feat">
-          <div class="feat-title"><span class="feat-dot"></span>Visual Git & Diffs</div>
-          <div class="feat-sub">Line staging, DnD graph, bisect & PDF/Office diffs.</div>
-        </div>
-        <div class="feat">
-          <div class="feat-title"><span class="feat-dot"></span>Bulk Ops & Workflows</div>
-          <div class="feat-sub">Sync all repos, SemVer Release Train & Undo/Redo.</div>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#features">Features</a>
+          <a href="#workspace">Workspace</a>
+          <a href="#shortcuts">Shortcuts</a>
+          <a href="#compare">Compare</a>
+        </nav>
+        <div class="nav-actions">
+          <a class="btn btn-ghost" href="https://github.com/goyalaakarsh/pushpull">GitHub</a>
+          <a class="btn btn-primary btn-sm" href="https://github.com/goyalaakarsh/pushpull/releases/latest">Download .exe</a>
         </div>
       </div>
+    </header>
+
+    <main>
+      <!-- Hero -->
+      <section class="hero">
+        <div class="container">
+          <div class="pill">
+            <span class="pill-dot"></span>
+            <span>Windows 10/11 · Tauri v2 + Rust · 3.97 MB</span>
+          </div>
+          <h1>Git, without <span class="hero-accent">the friction.</span></h1>
+          <p class="hero-sub">
+            A fast, multi-account Git and GitHub desktop client with Pull Requests, Issues, Actions,
+            line-level staging, PDF and Office diffs, and Light or Dark themes in under 4 MB.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="https://github.com/goyalaakarsh/pushpull/releases/latest">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Download for Windows
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/goyalaakarsh/pushpull">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+              View Source on GitHub
+            </a>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat">
+              <div class="stat-val">3.97 MB</div>
+              <div class="stat-lbl">Single release binary</div>
+            </div>
+            <div class="stat">
+              <div class="stat-val">Rust + Tauri</div>
+              <div class="stat-lbl">Zero Electron bloat</div>
+            </div>
+            <div class="stat">
+              <div class="stat-val">0 bytes</div>
+              <div class="stat-lbl">Telemetry collected</div>
+            </div>
+            <div class="stat">
+              <div class="stat-val">6 accents</div>
+              <div class="stat-lbl">Light and Dark themes</div>
+            </div>
+          </div>
+
+          <!-- Hero Screenshot -->
+          <div class="showcase-wrap">
+            <div class="showcase-glow" aria-hidden="true"></div>
+            <div class="app-frame">
+              <div class="frame-bar">
+                <div class="frame-dots" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="frame-title">PushPull · Changes and side-by-side Split Diff</div>
+                <div>v6</div>
+              </div>
+              <img
+                src="screenshots/pushpull-hero.png"
+                alt="PushPull main workspace showing checked file staging, side-by-side split diff with diagonal hatched slots, and Conventional Commits composer."
+              />
+            </div>
+            <p class="frame-caption">
+              Real capture from Windows. Line-level staging, virtualized split diffs, Conventional Commits chips, and instant multi-repo switching.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features Grid -->
+      <section id="features" class="section-border">
+        <div class="container">
+          <div class="section-head">
+            <div class="eyebrow">Capabilities</div>
+            <h2>Everything you touch in Git and GitHub, in one fast window.</h2>
+            <p class="section-desc">
+              Built for developers juggling personal repos, client orgs, pull requests, and CI logs without keeping five browser tabs and a heavy Electron app open.
+            </p>
+          </div>
+
+          <div class="feat-grid">
+            <article class="feat-card">
+              <div class="feat-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              </div>
+              <h3>Parallel Multi-Account GitHub</h3>
+              <p>Keep personal, work, and client GitHub accounts active at the same time with in-memory per-account GH_TOKEN injection and automatic commit email mismatch fixes.</p>
+            </article>
+
+            <article class="feat-card">
+              <div class="feat-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+              </div>
+              <h3>PRs, Issues, and Actions</h3>
+              <p>Browse and edit pull requests, review files changed, post comments, manage issues, inspect job steps, view failed logs, retry jobs, or cancel runs without leaving the app.</p>
+            </article>
+
+            <article class="feat-card">
+              <div class="feat-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+              </div>
+              <h3>Precision Split and Line Diffs</h3>
+              <p>Stage or discard individual lines and hunks inside a virtualized unified or side-by-side split diff with word-level highlights and diagonal hatched opposing slots.</p>
+            </article>
+
+            <article class="feat-card">
+              <div class="feat-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"/><path d="M12 13v2"/></svg>
+              </div>
+              <h3>Interactive Commit Graph</h3>
+              <p>Multi-lane SVG swimlanes with left or mirrored right orientation, a live WIP row, drag-and-drop cherry-pick, rebase, merge, soft reset, and inline git bisect.</p>
+            </article>
+
+            <article class="feat-card">
+              <div class="feat-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </div>
+              <h3>Rich Binary and Doc Diffs</h3>
+              <p>Inspect more than plain text. Compare images side by side, preview embedded PDFs, and diff extracted text from DOCX, PPTX, XLSX, ODT, ODP, and ODS files.</p>
+            </article>
+
+            <article class="feat-card">
+              <div class="feat-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <h3>3-Pane Conflict Resolver and Undo</h3>
+              <p>Step through conflicts with Take A, Take B, Both, or Neither and a live editable Result pane. Recover quickly with reflog-backed multi-step Undo and Redo guardrails.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Deep Dive Workspace Rows -->
+      <section id="workspace" class="section-border">
+        <div class="container">
+          <div class="split-row">
+            <div class="split-copy">
+              <div class="eyebrow">Multi-Repo Command Center</div>
+              <h3>Every local and remote repository, sorted by live activity.</h3>
+              <p>
+                PushPull scans your drives in parallel using Rust and Rayon, groups pinned and active
+                repos across all connected GitHub accounts, and heals moved folders automatically.
+              </p>
+              <ul class="check-list">
+                <li>
+                  <span class="check-icon">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <span>Filter by account or status chips: All, Dirty, Ahead, Behind, and Remote.</span>
+                </li>
+                <li>
+                  <span class="check-icon">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <span>Pin daily repositories to the top and switch in milliseconds with Ctrl+K.</span>
+                </li>
+                <li>
+                  <span class="check-icon">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <span>Run bulk Fetch, Pull Clean, or Push Ahead across dozens of repos at once.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="split-media">
+              <div class="app-frame">
+                <div class="frame-bar">
+                  <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <div class="frame-title">Repository Switcher · Parallel Accounts</div>
+                  <div></div>
+                </div>
+                <img
+                  src="screenshots/pushpull-accounts.png"
+                  alt="PushPull multi-account repository switcher showing pinned repos and account filter pills."
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="split-row reverse">
+            <div class="split-copy">
+              <div class="eyebrow">Workflows and Safety</div>
+              <h3>Ship repeatable releases without memorizing long git chains.</h3>
+              <p>
+                Combine a built-in SemVer Release Train with custom per-repo workflows stored right
+                in <code>.pushpull/workflows.json</code>, backed by safe dry runs and reflog recovery.
+              </p>
+              <ul class="check-list">
+                <li>
+                  <span class="check-icon">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <span>Checked-by-default file list strictly stages only the files you select.</span>
+                </li>
+                <li>
+                  <span class="check-icon">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <span>Support for Amend, Skip hooks (--no-verify), Signed commits (-S), and offline summary generation.</span>
+                </li>
+                <li>
+                  <span class="check-icon">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <span>Full Git command log drawer so you can always inspect what ran underneath.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="split-media">
+              <div class="panel-card">
+                <div class="panel-head">
+                  <span>.pushpull/workflows.json</span>
+                  <span>Built-in + Custom</span>
+                </div>
+                <div class="panel-body">
+                  <div class="wf-item">
+                    <div>
+                      <div class="wf-name">SemVer Release Train</div>
+                      <div class="wf-desc">Bump Patch, Minor, or Major tag and push with Dry Run preview.</div>
+                    </div>
+                    <span class="wf-tag">v6.0.1</span>
+                  </div>
+                  <div class="wf-item">
+                    <div>
+                      <div class="wf-name">Bulk Sync Clean Repos</div>
+                      <div class="wf-desc">Parallel fast-forward pull and ahead push across all pinned roots.</div>
+                    </div>
+                    <span class="wf-tag ok">18 ready</span>
+                  </div>
+                  <div class="wf-item">
+                    <div>
+                      <div class="wf-name">Identity Mismatch Guard</div>
+                      <div class="wf-desc">Detects wrong personal vs work email before your commit lands.</div>
+                    </div>
+                    <span class="wf-tag ok">Verified</span>
+                  </div>
+                  <div class="wf-item">
+                    <div>
+                      <div class="wf-name">Interactive Undo / Redo</div>
+                      <div class="wf-desc">Multi-step reflog recovery with pushed-history safety prompts.</div>
+                    </div>
+                    <span class="wf-tag">Ctrl+Z</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- How It Works -->
+      <section class="section-border">
+        <div class="container">
+          <div class="section-head center">
+            <div class="eyebrow">How It Works</div>
+            <h2>Up and running in under a minute.</h2>
+            <p class="section-desc">
+              No account creation, no cloud sync sign-in, and no background daemon eating RAM.
+            </p>
+          </div>
+          <div class="steps-grid">
+            <div class="step-card">
+              <div class="step-num">01 / LAUNCH</div>
+              <h3>Drop in the single .exe</h3>
+              <p>Download PushPull (3.97 MB). It opens straight into a cached dark frame with zero white flash and uses your existing git and gh CLI installs.</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num">02 / DISCOVER</div>
+              <h3>Auto-index your repos</h3>
+              <p>PushPull finds local repositories across your drives in parallel, reads static .git metadata in pure Rust, and surfaces collaborator org repos automatically.</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num">03 / SHIP</div>
+              <h3>Commit, review, and deploy</h3>
+              <p>Stage exact lines, resolve conflicts side by side, check Actions logs, retry failed CI jobs, and cut SemVer releases from one keyboard-driven workspace.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Keyboard Shortcuts -->
+      <section id="shortcuts" class="section-border">
+        <div class="container">
+          <div class="section-head">
+            <div class="eyebrow">Keyboard First</div>
+            <h2>Move faster without leaving the keyboard.</h2>
+            <p class="section-desc">
+              Every frequent action has a crisp shortcut, a zoom-aware tooltip, and a full Command Palette.
+            </p>
+          </div>
+          <div class="shortcuts-grid">
+            <div class="sc-row"><span>Command palette</span><kbd>Ctrl+Shift+P</kbd></div>
+            <div class="sc-row"><span>Switch repository</span><kbd>Ctrl+K</kbd></div>
+            <div class="sc-row"><span>Switch branch</span><kbd>Ctrl+B</kbd></div>
+            <div class="sc-row"><span>Commit selected files</span><kbd>Ctrl+Enter</kbd></div>
+            <div class="sc-row"><span>Undo / Redo</span><kbd>Ctrl+Z</kbd></div>
+            <div class="sc-row"><span>Open in VS Code</span><kbd>Ctrl+Shift+A</kbd></div>
+            <div class="sc-row"><span>Show in Explorer</span><kbd>Ctrl+Shift+F</kbd></div>
+            <div class="sc-row"><span>Open PowerShell</span><kbd>Ctrl+Shift+T</kbd></div>
+            <div class="sc-row"><span>Open on GitHub</span><kbd>Ctrl+Shift+G</kbd></div>
+            <div class="sc-row"><span>Filter active pane</span><kbd>/</kbd></div>
+            <div class="sc-row"><span>Refresh all repos</span><kbd>F5</kbd></div>
+            <div class="sc-row"><span>Zoom UI (60% to 200%)</span><kbd>Ctrl + / - / 0</kbd></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comparison Table -->
+      <section id="compare" class="section-border">
+        <div class="container">
+          <div class="section-head">
+            <div class="eyebrow">Specs and Comparison</div>
+            <h2>Native speed in a fraction of the footprint.</h2>
+            <p class="section-desc">
+              How PushPull stacks up against popular desktop Git clients on size, privacy, and daily workflow depth.
+            </p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Feature</th>
+                  <th class="highlight">PushPull v6</th>
+                  <th>Fork</th>
+                  <th>Sublime Merge</th>
+                  <th>GitHub Desktop</th>
+                  <th>GitKraken</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Price</td>
+                  <td class="highlight yes">Free / OSS</td>
+                  <td>Paid one-time</td>
+                  <td>Paid / eval</td>
+                  <td>Free / OSS</td>
+                  <td>Freemium / sub</td>
+                </tr>
+                <tr>
+                  <td>Runtime</td>
+                  <td class="highlight">Tauri v2 + Rust</td>
+                  <td>Native</td>
+                  <td>Native C++</td>
+                  <td>Electron</td>
+                  <td>Electron</td>
+                </tr>
+                <tr>
+                  <td>Binary / Installer</td>
+                  <td class="highlight yes">3.97 MB</td>
+                  <td>~40 to 65 MB</td>
+                  <td>~15 to 25 MB</td>
+                  <td>~80 to 130 MB</td>
+                  <td>~120 to 180 MB</td>
+                </tr>
+                <tr>
+                  <td>Telemetry</td>
+                  <td class="highlight yes">None</td>
+                  <td>None</td>
+                  <td>None</td>
+                  <td>Optional</td>
+                  <td>Account required</td>
+                </tr>
+                <tr>
+                  <td>Parallel Multi-Account GH</td>
+                  <td class="highlight yes">Built-in (GH_TOKEN)</td>
+                  <td>Manual</td>
+                  <td>Manual</td>
+                  <td>Single account</td>
+                  <td>Paid / manual</td>
+                </tr>
+                <tr>
+                  <td>PRs, Issues and Actions</td>
+                  <td class="highlight yes">Full suite + retry</td>
+                  <td>No full suite</td>
+                  <td>None</td>
+                  <td>Basic PR</td>
+                  <td>Paid / plugins</td>
+                </tr>
+                <tr>
+                  <td>PDF and Office XML Diffs</td>
+                  <td class="highlight yes">Included</td>
+                  <td>Images only</td>
+                  <td>Images only</td>
+                  <td>Images only</td>
+                  <td>Images only</td>
+                </tr>
+                <tr>
+                  <td>Inline git bisect</td>
+                  <td class="highlight yes">Included</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>No</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Final CTA -->
+      <section class="section-border">
+        <div class="container">
+          <div class="cta-box">
+            <img src="logo.png" alt="PushPull icon" />
+            <h2>Ready to drop the friction?</h2>
+            <p>
+              Grab the latest Windows release of PushPull, inspect every line of source code, and keep your multi-account Git workflow fast and local.
+            </p>
+            <div class="hero-actions" style="margin-bottom: 0;">
+              <a class="btn btn-primary" href="https://github.com/goyalaakarsh/pushpull/releases/latest">Download PushPull .exe</a>
+              <a class="btn btn-secondary" href="https://github.com/goyalaakarsh/pushpull">Browse Repository</a>
+            </div>
+            <p class="cta-note">
+              Unsigned hobby build for Windows 10/11. If SmartScreen appears, choose More info, then Run anyway.
+            </p>
+          </div>
+        </div>
+      </section>
     </main>
-    <footer class="footer">
-      Part of <a href="https://aakarshgoyal.in/lab">aakarshgoyal.in/lab</a> · Unsigned hobby build (SmartScreen: More info, Run anyway)
+
+    <footer>
+      <div class="container footer-inner">
+        <div>PushPull · Part of <a href="https://aakarshgoyal.in/lab" style="color: var(--text-secondary); border-bottom: 1px solid var(--hairline-strong);">aakarshgoyal.in/lab</a></div>
+        <div class="footer-links">
+          <a href="https://github.com/goyalaakarsh/pushpull">Source</a>
+          <a href="https://github.com/goyalaakarsh/pushpull/releases/latest">Releases</a>
+          <a href="#features">Features</a>
+          <a href="#shortcuts">Shortcuts</a>
+        </div>
+      </div>
     </footer>
   </body>
 </html>

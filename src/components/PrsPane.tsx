@@ -11,6 +11,7 @@ import {
   GitPullRequest,
   Loader2,
   MessageSquare,
+  RefreshCw,
   RotateCcw,
   Send,
   XCircle,
@@ -319,18 +320,28 @@ export const PrsPane: React.FC<Props> = ({
       {/* Panel 1: PR List */}
       {!listSplit.collapsed && (
         <div className="flex shrink-0 flex-col gap-2 pr-1.5" style={{ width: listSplit.width }}>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1.5">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
               <GitPullRequest size={14} className="text-sky-400" /> Pull Requests ({visiblePrs.length})
             </h3>
-            {!repo.is_detached && (
+            <div className="flex items-center gap-1">
               <button
-                onClick={() => setShowCreate(true)}
-                className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+                onClick={() => void onRefresh()}
+                className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Refresh pull requests"
+                aria-label="Refresh pull requests"
               >
-                + New PR
+                <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
               </button>
-            )}
+              {!repo.is_detached && (
+                <button
+                  onClick={() => setShowCreate(true)}
+                  className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+                >
+                  + New PR
+                </button>
+              )}
+            </div>
           </div>
 
           <input
